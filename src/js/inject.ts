@@ -6,6 +6,7 @@ import * as azad_order from './order';
 import * as azad_table from './table';
 import * as banner from './banner';
 import {dateToDateIsoString} from './date';
+import { orderHeadersFromPage } from './order_list_page';
 import * as notice from './notice';
 import * as periods from './periods';
 import { isOrderPage } from './url';
@@ -106,152 +107,88 @@ function resetScheduler(purpose: string): void {
   setStatsTimeout();
 }
 
-async function reportScrapeComplete(scrapeId: string | undefined): Promise<void> {
-  if (!scrapeId) {
-    return;
-  }
-
-  try {
-    const bgPort = await ports.getBackgroundPort();
-    bgPort?.postMessage({ action: 'scrape_complete', scrape_id: scrapeId });
-  } catch (ex) {
-    console.warn('failed to report scrape_complete', ex);
-  }
-}
-
-async function fetchAndShowOrdersByYears(
-  years: number[],
+async function showExport(
   tableType: string,
-  scrapeId?: string,
-): Promise<HTMLTableElement|undefined> {
+  purpose: string,
+  scrapeId: string,
+  getOrders: (scheduler: request_scheduler.IRequestScheduler) =>
+    Promise<azad_order.IOrder[]>,
+): Promise<void> {
+  const port = await ports.getBackgroundPort();
+  let failure: string | undefined;
   try {
-    if ( document.visibilityState != 'visible' ) {
-      console.log(
-        'fetchAndShowOrdersByYears() returning without doing anything: ' +
-        'tab is not visible'
-      );
+    if (document.visibilityState !== 'visible') {
+      failure = 'Keep the Your Orders tab active while exporting.';
       return;
     }
 
-    if (scrapeId && activeScrapeId !== scrapeId) {
-      activeScrapeId = scrapeId;
-    }
-
-    const purpose: string = years.join(', ');
     resetScheduler(purpose);
-
-    const orderPromises = azad_order.getOrdersByYear(
-      years,
-      getScheduler(),
-      () => true,
-    );
-
-    const table = await azad_table.display(
-      orderPromises,
-      tableType,
-      true,
-      () => isCurrentScrape(scrapeId),
-    );
-    if (table && _stats.get(stats.OStatsKey.LIST_PAGE_FAILURE_COUNT) > 0) {
-      const warning = document.createElement('p');
-      warning.textContent =
-        'Some Amazon order pages could not be read. This export may be incomplete.';
-      table.before(warning);
+    const currentScheduler = getScheduler();
+    const orders = await getOrders(currentScheduler);
+    if (!isCurrentScrape(scrapeId)) {
+      return;
     }
-    return table;
-  } finally {
-    await reportScrapeComplete(scrapeId);
-  }
-}
-
-async function fetchAndShowOrdersByRange(
-  start_date: Date, end_date: Date,
-  beautifulTable: boolean,
-  tableType: string,
-  scrapeId?: string,
-): Promise<HTMLTableElement|undefined> {
-  try {
-    console.info(`fetchAndShowOrdersByRange(${start_date}, ${end_date})`);
-
-    if ( document.visibilityState != 'visible' ) {
-      console.log(
-        'fetchAndShowOrdersByRange() returning without doing anything: ' +
-        'tab is not visible'
-      );
+    if (!orders.length) {
+      failure = purpose === 'This page'
+        ? 'No order cards were found. Wait for Your Orders to finish loading.'
+        : 'No orders could be read for this range. Select it on Amazon and try Export this page.';
       return;
     }
 
-    if (scrapeId && activeScrapeId !== scrapeId) {
-      activeScrapeId = scrapeId;
-    }
-
-    const purpose: string
-      = dateToDateIsoString(start_date)
-      + ' -> '
-      + dateToDateIsoString(end_date);
-
-    resetScheduler(purpose);
-
-    const orders = azad_order.getOrdersByRange(
-      start_date,
-      end_date,
-      getScheduler(),
-      function (d: Date|null): boolean {
-        if (!d) {
-          return false;
-        }
-        return d >= start_date && d <= end_date;
-      },
-    );
-
     const table = await azad_table.display(
-      orders,
-      tableType,
-      beautifulTable,
-      () => isCurrentScrape(scrapeId),
+      Promise.resolve(orders), tableType, true, () => isCurrentScrape(scrapeId),
     );
-    if (table && _stats.get(stats.OStatsKey.LIST_PAGE_FAILURE_COUNT) > 0) {
+    if (!table) {
+      failure = 'No item rows could be read. Try the Orders export for this selection.';
+      return;
+    }
+    if (purpose === 'This page' ||
+        currentScheduler.stats().get(stats.OStatsKey.LIST_PAGE_FAILURE_COUNT) > 0) {
       const warning = document.createElement('p');
-      warning.textContent =
-        'Some Amazon order pages could not be read. This export may be incomplete.';
+      warning.textContent = purpose === 'This page'
+        ? 'This export contains only the orders on the Amazon page you opened.'
+        : 'Some Amazon order pages could not be read. This export may be incomplete.';
       table.before(warning);
     }
-    return table;
+  } catch {
+    failure = 'Amazon order data could not be read.';
   } finally {
-    await reportScrapeComplete(scrapeId);
+    if (isCurrentScrape(scrapeId)) {
+      port?.postMessage({ action: 'scrape_complete', scrape_id: scrapeId, failure });
+    }
   }
 }
 
 function handleMessageFromBackgroundToRootContentPage(msg: Record<string, unknown>): void {
   const action = msg.action as string;
   switch(action) {
+    case 'scrape_page':
     case 'scrape_years':
-      {
-        const years = msg.years as number[] | undefined;
-        const tableType = (msg.table_type as string) || 'orders';
-        const scrapeId = msg.scrape_id as string | undefined;
-        if (years) {
-          void fetchAndShowOrdersByYears(years, tableType, scrapeId);
-        } else {
-          void reportScrapeComplete(scrapeId);
-        }
+    case 'scrape_range': {
+      const tableType = msg.table_type === 'items' ? 'items' : 'orders';
+      const scrapeId = msg.scrape_id as string;
+      if (action === 'scrape_page') {
+        void showExport(tableType, 'This page', scrapeId, async scheduler => {
+          const headers = orderHeadersFromPage(document, document.URL);
+          return headers.flatMap(header => {
+            const order = azad_order.create(header, scheduler, () => true);
+            return order ? [order] : [];
+          });
+        });
+      } else if (action === 'scrape_years') {
+        const years = msg.years as number[];
+        void showExport(tableType, years.join(', '), scrapeId, scheduler =>
+          azad_order.getOrdersByYear(years, scheduler, () => true));
+      } else {
+        const start = new Date(msg.start_date as string);
+        const end = new Date(msg.end_date as string);
+        const purpose = `${dateToDateIsoString(start)} to ${dateToDateIsoString(end)}`;
+        void showExport(tableType, purpose, scrapeId, scheduler =>
+          azad_order.getOrdersByRange(start, end, scheduler,
+            date => date !== null && date >= start && date <= end));
       }
       break;
-    case 'scrape_range':
-      {
-        const start_date: Date = new Date(msg.start_date as string);
-        const end_date: Date = new Date(msg.end_date as string);
-        const tableType = (msg.table_type as string) || 'orders';
-        const scrapeId = msg.scrape_id as string | undefined;
-        void fetchAndShowOrdersByRange(
-          start_date,
-          end_date,
-          true,
-          tableType,
-          scrapeId,
-        );
-      }
-      break;
+    }
     case 'get_periods':
       void ports.getBackgroundPort().then(port => {
         port?.postMessage({ action: 'periods', periods: availablePeriods });

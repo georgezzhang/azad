@@ -137,9 +137,15 @@ function connectToBackground() {
 function renderPeriods(periods: number[]): void {
   showMonthsButtons(periods.filter(p => p <= 12));
   showYearButtons(periods.filter(p => p >= 2000));
+  $('#azad_export_page').prop('disabled', periods.length === 0);
 }
 
 function registerActionButtons() {
+  $('#azad_export_page').on('click', async () => {
+    const tableType = await settings.getString('azad_table_type');
+    background_port?.postMessage({ action: 'scrape_page', table_type: tableType });
+  });
+
   try {
     $('#azad_clear_cache').on('click', () => {
       if (background_port) {

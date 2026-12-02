@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom';
 import { readFileSync } from 'node:fs';
 
 import { make_csv_string } from '../../js/csv';
+import { orderHeadersFromPage } from '../../js/order_list_page';
 import { makeAsyncStaticRequest } from '../../js/request';
 import { create } from '../../js/request_scheduler';
 import { Statistics } from '../../js/statistics';
@@ -108,4 +109,29 @@ test('CSV escapes delimiters and formulas while preserving plain negative number
   expect(csv).toContain('\r\n"a,""b""\rc",\'=$1');
   expect(csv).toContain("\r\n'-3,-2.50\r\nTotals,-2.50");
   expect(make_csv_string(document.createElement('table'), true)).toBe('\ufeff');
+});
+
+
+test('rendered order cards work with nested date labels and lowercase order IDs', () => {
+  const url = 'https://www.amazon.com/your-orders/orders';
+  const { window } = new JSDOM('<main id="ordersContainer"></main>', { url });
+  try {
+    expect(orderHeadersFromPage(window.document, url)).toEqual([]);
+    const id = '4a000000-f000-4000-8000-000000000001';
+    const card = `<article class="order-card">
+      <li class="order-header__header-list-item">
+        <span>Order placed</span><span><time datetime="2025-01-02">January 2, 2025</time></span>
+      </li>
+      <a href="/your-orders/order-details?orderID=${id}">Order details</a>
+    </article>`;
+    window.document.querySelector('main')!.innerHTML = card.repeat(2);
+    const headers = orderHeadersFromPage(window.document, url);
+    expect(headers).toHaveLength(1);
+    expect(headers[0]).toMatchObject({
+      id, detail_url: `https://www.amazon.com/your-orders/order-details?orderID=${id}`,
+    });
+    expect(headers[0].date?.getFullYear()).toBe(2025);
+  } finally {
+    window.close();
+  }
 });

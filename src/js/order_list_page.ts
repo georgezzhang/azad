@@ -416,34 +416,20 @@ function reallyTranslateOrdersPage(
 ): OrderHeaderPageData {
   const response = evt.target;
   const doc = util.parseStringToDOM(response.responseText);
-  let ordersElem;
-
-  try {
-    ordersElem = extraction.findSingleNodeValue(
-      '//div[contains(@class, "your-orders-content-container") '
-      + 'or @id="ordersContainer" '
-      + 'or @id="yourOrderInfoSection"]',
-      doc.documentElement,
-      'finding order list container for:' + period
-    ) as HTMLElement;
-  } catch(err) {
-    const msg = 'Error: maybe you\'re not logged into ' +
-                'https://' + urls.getSite() + '/gp/css/order-history ' +
-                err;
-
-    console.warn(msg);
-    throw msg;
+  const headers = orderHeadersFromPage(doc, response.responseURL);
+  if (headers.length === 0 && !doc.querySelector(
+    '.your-orders-content-container, #ordersContainer, #yourOrderInfoSection',
+  )) {
+    throw new Error(`Amazon order list unavailable for ${period}`);
   }
+  return { headers };
+}
 
-  const order_elems: HTMLElement[] = extraction.findMultipleNodeValues(
-    xpaths.order_card_xpath,
-    ordersElem,
-  ).map( node => <HTMLElement>node );
-
-  const headers = order_elems.map(
-    elem => order_header.extractOrderHeader(elem, response.responseURL));
-
-  return {
-    headers,
-  };
+export function orderHeadersFromPage(doc: Document, listUrl: string) {
+  const cards = extraction.findMultipleNodeValues(
+    xpaths.order_card_xpath, doc.documentElement,
+  ) as HTMLElement[];
+  return dedupeHeaders(cards
+    .map(card => order_header.extractOrderHeader(card, listUrl))
+    .filter(header => header.id !== '' && !header.id.includes('?')));
 }

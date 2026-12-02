@@ -117,15 +117,6 @@ function appendEntityRow(
 
 
 
-async function addItemTable(
-  doc: HTMLDocument,
-  orders: azad_order.IOrder[],
-  cols: Promise<colspec.ColSpec[]>
-): Promise<HTMLTableElement> {
-  const items = await order_util.enriched_items_from_orders(orders);
-  return addTable(doc, items, cols);
-}
-
 async function addTable(
     doc: HTMLDocument,
     entities: azad_entity.IEntity[],
@@ -246,7 +237,6 @@ export function prepareForScrape(
   statusText: string,
   showProgressBar: boolean,
 ): void {
-  util.clearBody();
   banner.addBanner(statusText);
   if (showProgressBar) {
     addProgressBar();
@@ -268,21 +258,19 @@ async function reallyDisplay(
 
   console.log(`amazon_order_history_table.reallyDisplay starting for ${tableType}`);
 
-  util.clearBody();
-  banner.addBanner(`Rendering ${tableType}...`);
-
-  addProgressBar();
-  const cols = table_config.getCols(tableType);
-
-  let table_promise: Promise<HTMLTableElement>;
-  if (tableType === 'items') {
-    table_promise = addItemTable(document, entities as azad_order.IOrder[], cols);
-  } else {
-    table_promise = addTable(document, entities, cols);
+  const rows = tableType === 'items'
+    ? await order_util.enriched_items_from_orders(entities as azad_order.IOrder[])
+    : entities;
+  if (!rows.length || !shouldRender()) {
+    return undefined;
   }
 
-  // Wait for table to be there before doing more html stuff.
-  const table = await table_promise;
+  datatable_wrap.destroy();
+  util.clearBody();
+  banner.addBanner(`Rendering ${tableType}...`);
+  addProgressBar();
+  const cols = table_config.getCols(tableType);
+  const table = await addTable(document, rows, cols);
 
   if (!shouldRender()) {
     console.log(`amazon_order_history_table.reallyDisplay dropping stale table for ${tableType}`);

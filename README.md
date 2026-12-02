@@ -17,7 +17,11 @@ Open `chrome://extensions`, enable Developer mode, and choose **Load unpacked**.
 Select the repository's `build/` directory. Refresh the Amazon US Your Orders
 tab after installing or reloading the extension. Open the extension popup,
 select Orders or Items and a year or recent-month range, then use the CSV
-download button in the results tab. Java is only needed to generate the legacy
+download button in the results tab. If an automatic export cannot read the
+order list, select the date range on Amazon, wait for the order cards to
+appear, and choose **Export this page** in the popup. This exports the current
+page only. Reload the Amazon tab after downloading to continue with its
+pagination. Java is only needed to generate the legacy
 transaction parser for the existing test suite.
 
 ## Upstream project

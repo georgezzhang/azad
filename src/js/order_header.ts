@@ -36,7 +36,7 @@ export function extractOrderId(elem: HTMLElement): string {
         ...Array.prototype.slice.call(elem.getElementsByTagName('a'))
     ].filter( el => el.hasAttribute('href') )
      .map( el => el.getAttribute('href') )
-     .map( href => href.match(/.*(?:orderID=|orderNumber%3D)([A-Z0-9-]*).*/) )
+     .map( href => href.match(/.*(?:orderID=|orderNumber%3D)([A-Z0-9-]+).*/i) )
      .filter( match => match )[0][1];
 
     return id.toString();
@@ -117,13 +117,24 @@ function reallyExtractOrderHeader(
     }
 
     function strategy2(): Date {
-      // New Amazon page structure (as of 2026/08/16): order-header__header-list-item contains label and date in span
-      const xpaths = labels.map(label =>
-        `.//li[contains(@class,"order-header__header-list-item") and contains(text(),"${label.split(' ')[0]}")]//span`
-      );
-      const raw = extraction.getField2(xpaths, elem, '', context);
-      const ddd = new Date(date.normalizeDateString(util.defaulted(raw, '')));
-      return ddd;
+      const fields = elem.querySelectorAll('.order-header__header-list-item');
+      for (const field of fields) {
+        const text = field.textContent?.trim().toLowerCase() ?? '';
+        if (!labels.some(label => text.startsWith(label))) {
+          continue;
+        }
+        for (const value of field.querySelectorAll('time, span')) {
+          if (value.querySelector('span, time')) {
+            continue;
+          }
+          const raw = value.getAttribute('datetime') ?? value.textContent?.trim() ?? '';
+          const parsed = new Date(date.normalizeDateString(raw));
+          if (!Number.isNaN(parsed.getTime())) {
+            return parsed;
+          }
+        }
+      }
+      return new Date(NaN);
     }
 
     const dd: Date = strategy.firstMatchingStrategy<Date>(

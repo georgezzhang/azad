@@ -8,7 +8,7 @@ import * as msg from './message_types';
 import { ClearedScrapeResult, ScrapeManager, ScrapeSnapshot } from './scrape';
 
 export interface ScrapeMessage {
-  action: 'scrape_years' | 'scrape_range';
+  action: 'scrape_years' | 'scrape_range' | 'scrape_page';
   table_type?: string;
   years?: number[];
   start_date?: string;
@@ -19,6 +19,7 @@ export interface ScrapeMessage {
 export interface ScrapeCompleteMessage {
   action: 'scrape_complete';
   scrape_id?: string;
+  failure?: string;
 }
 
 export interface StatisticsUpdateMessage {
@@ -107,6 +108,9 @@ function publishScrapeState(
 }
 
 function describeScrape(scrapeMsg: ScrapeMessage): string {
+  if (scrapeMsg.action === 'scrape_page') {
+    return 'This page';
+  }
   if (scrapeMsg.years && scrapeMsg.years.length > 0) {
     return scrapeMsg.years.join(', ');
   }
@@ -217,7 +221,9 @@ function handleMessageFromContentScript(msg: BackgroundMessage) {
       case 'scrape_complete':
         if (msg.scrape_id) {
           const ownerPortKey = scrapes.getActive(msg.scrape_id)?.portKey() ?? null;
-          const completed = scrapes.complete(msg.scrape_id);
+          const completed = msg.failure
+            ? scrapes.fail(msg.scrape_id, msg.failure)
+            : scrapes.complete(msg.scrape_id);
           console.log(
             `scrape_complete for ${msg.scrape_id}: ${completed ? 'COMPLETED' : 'ignored (not active)'}`
           );
@@ -243,6 +249,7 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
     switch (msg.action) {
       case 'scrape_years':
       case 'scrape_range':
+      case 'scrape_page':
         {
           const table_type = msg.table_type || 'orders';
           if (table_type !== 'orders' && table_type !== 'items') {
