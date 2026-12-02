@@ -99,3 +99,14 @@ describe('order_list_page.fetchAllPages', () => {
     expect(result.truncatedAt).toBeNull();
   });
 });
+
+test('stops when Amazon repeats order cards instead of advancing pagination', async () => {
+  const fetchPage = jest.fn(async () => ({ headers: [fakeHeader('repeated')] }));
+  const result = await orderListPage.fetchAllPages(fetchPage, {
+    batchSize: 2, pageSize: 10, retryDelayMillis: 0,
+  });
+
+  expect(result.headers.map(header => header.id)).toEqual(['repeated']);
+  expect(result.truncatedAt).toBe(20);
+  expect(fetchPage.mock.calls).toHaveLength(4);
+});

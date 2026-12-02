@@ -2,6 +2,7 @@
 
 import * as extraction from './extraction';
 import * as order_header from './order_header';
+import { loadRenderedOrderList } from './rendered_order_list';
 import * as request from './request';
 import * as request_scheduler from './request_scheduler';
 import * as sprintf from 'sprintf-js';
@@ -70,9 +71,13 @@ async function get_page_of_headers(
   const cachePolicy = listPageCachePolicy(year, start_order_number);
   const priority = start_order_number == 0 ? '00000' : '2';
 
-  const pdp = request.makeAsyncStaticRequest(
+  const pdp = request.makeAsyncRequest(
     url,
     'get_page_of_headers',
+    {
+      execute: () => loadRenderedOrderList(url, () => scheduler.isLive(),
+        doc => orderHeadersFromPage(doc, doc.URL).length > 0 || hasEmptyMessage(doc)),
+    },
     (evt) => translateOrdersPage(evt, year.toString()),
     scheduler,
     priority,
@@ -84,7 +89,7 @@ async function get_page_of_headers(
       shouldCache: (pageData: OrderHeaderPageData) =>
         pageData.headers.length > 0,
     },
-  ) as Promise<OrderHeaderPageData>;
+  );
 
   try {
     const pageData = await pdp;
@@ -174,6 +179,7 @@ export async function fetchAllPages(
   const opts: PaginationOptions = { ...DEFAULT_PAGINATION, ...options };
   const headers: order_header.IOrderHeader[] = [];
   const failedPageIndices: number[] = [];
+  const seen = new Set<string>();
   let truncatedAt: number | null = null;
 
   const pause = () => new Promise(r => setTimeout(r, opts.retryDelayMillis));
@@ -236,6 +242,7 @@ export async function fetchAllPages(
     }
 
     const lastWithOrders = pages.map(hasOrders).lastIndexOf(true);
+    const beforeBatch = headers.length;
     let ended = false;
 
     for (let i = 0; i < pages.length && !ended; i++) {
@@ -270,14 +277,19 @@ export async function fetchAllPages(
         }
       }
 
-      headers.push(...page!.headers);
+      for (const header of page!.headers) {
+        if (!seen.has(header.id)) {
+          seen.add(header.id);
+          headers.push(header);
+        }
+      }
     }
 
     if (ended || !opts.isLive()) {
       break;
     }
 
-    if (pages.every(p => p === undefined)) {
+    if (headers.length === beforeBatch) {
       truncatedAt = indices[0];
 
       console.warn(
@@ -306,7 +318,7 @@ function reportFailedPages(
     return;
   }
 
-  for (let i = 0; i < failed.length; i++) {
+  for (let i = 0; i < Math.max(failed.length, truncations.length); i++) {
     scheduler.stats().increment(statistics.OStatsKey.LIST_PAGE_FAILURE_COUNT);
   }
 
@@ -410,6 +422,15 @@ function translateOrdersPage(
   }
 }
 
+const ORDER_LIST_CONTAINER =
+  '.your-orders-content-container, #ordersContainer, #yourOrderInfoSection';
+
+function hasEmptyMessage(doc: Document): boolean {
+  const text = doc.querySelector(ORDER_LIST_CONTAINER)?.textContent ?? '';
+  return /(?:you (?:have |placed )?no orders|no orders (?:found|to display)|there are no orders)/i
+    .test(text);
+}
+
 function reallyTranslateOrdersPage(
   evt: request.AzadResponseEvent,
   period: string,  // log description of the period we are fetching orders for.
@@ -417,9 +438,7 @@ function reallyTranslateOrdersPage(
   const response = evt.target;
   const doc = util.parseStringToDOM(response.responseText);
   const headers = orderHeadersFromPage(doc, response.responseURL);
-  if (headers.length === 0 && !doc.querySelector(
-    '.your-orders-content-container, #ordersContainer, #yourOrderInfoSection',
-  )) {
+  if (headers.length === 0 && !doc.querySelector(ORDER_LIST_CONTAINER)) {
     throw new Error(`Amazon order list unavailable for ${period}`);
   }
   return { headers };

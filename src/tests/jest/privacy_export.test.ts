@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 
 import { make_csv_string } from '../../js/csv';
 import { orderHeadersFromPage } from '../../js/order_list_page';
+import { loadRenderedOrderList } from '../../js/rendered_order_list';
 import { makeAsyncStaticRequest } from '../../js/request';
 import { create } from '../../js/request_scheduler';
 import { Statistics } from '../../js/statistics';
@@ -132,6 +133,43 @@ test('rendered order cards work with nested date labels and lowercase order IDs'
     });
     expect(headers[0].date?.getFullYear()).toBe(2025);
   } finally {
+    window.close();
+  }
+});
+
+
+test('rendered loading only starts on approved order-list URLs', async () => {
+  const { window } = new JSDOM('');
+  Object.assign(globalThis, { document: window.document });
+  try {
+    for (const url of [
+      'https://evil.invalid/your-orders/orders',
+      'https://www.amazon.com/your-orders/order-details',
+    ]) {
+      await expect(loadRenderedOrderList(url, () => true, () => true))
+        .rejects.toThrow();
+    }
+    expect(window.document.querySelector('iframe')).toBeNull();
+  } finally {
+    Reflect.deleteProperty(globalThis, 'document');
+    window.close();
+  }
+});
+
+test('stopping an export removes its order-list frame', async () => {
+  const { window } = new JSDOM('');
+  Object.assign(globalThis, { document: window.document });
+  let live = true;
+  try {
+    const pending = loadRenderedOrderList(
+      'https://www.amazon.com/your-orders/orders', () => live, () => false,
+    );
+    expect(window.document.querySelector('iframe')).not.toBeNull();
+    live = false;
+    await expect(pending).rejects.toBe('Order export stopped');
+    expect(window.document.querySelector('iframe')).toBeNull();
+  } finally {
+    Reflect.deleteProperty(globalThis, 'document');
     window.close();
   }
 });
