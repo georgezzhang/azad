@@ -6,23 +6,18 @@ import * as azad_order from './order';
 import * as azad_table from './table';
 import * as banner from './banner';
 import {dateToDateIsoString} from './date';
-import * as git_hash from '../generated/git_hash';
-import * as iframeWorker from './iframe-worker';
 import * as notice from './notice';
 import * as periods from './periods';
-import * as pageType from './page_type';
+import { isOrderPage } from './url';
 import * as ports from './ports';
 import * as request_scheduler from './request_scheduler';
 import { ScrapeSnapshot, ScrapeState } from './scrape';
-import * as signin from './signin';
 import * as stats from './statistics';
-import * as transaction from './transaction';
-import * as urls from './url';
 
 let scheduler: request_scheduler.IRequestScheduler | null = null;
 let stats_timeout: NodeJS.Timeout | null = null;
 let activeScrapeId: string | null = null;
-const SITE: string = urls.getSite();
+
 const _stats = new stats.Statistics();
 
 function isCurrentScrape(scrapeId: string | undefined): boolean {
@@ -126,7 +121,6 @@ async function reportScrapeComplete(scrapeId: string | undefined): Promise<void>
 
 async function fetchAndShowOrdersByYears(
   years: number[],
-  client: string,
   tableType: string,
   scrapeId?: string,
 ): Promise<HTMLTableElement|undefined> {
@@ -152,14 +146,19 @@ async function fetchAndShowOrdersByYears(
       () => true,
     );
 
-    return await azad_table.display(
+    const table = await azad_table.display(
       orderPromises,
       tableType,
       true,
-      ports.getBackgroundPort,
-      client,
       () => isCurrentScrape(scrapeId),
     );
+    if (table && _stats.get(stats.OStatsKey.LIST_PAGE_FAILURE_COUNT) > 0) {
+      const warning = document.createElement('p');
+      warning.textContent =
+        'Some Amazon order pages could not be read. This export may be incomplete.';
+      table.before(warning);
+    }
+    return table;
   } finally {
     await reportScrapeComplete(scrapeId);
   }
@@ -168,7 +167,6 @@ async function fetchAndShowOrdersByYears(
 async function fetchAndShowOrdersByRange(
   start_date: Date, end_date: Date,
   beautifulTable: boolean,
-  client: string,
   tableType: string,
   scrapeId?: string,
 ): Promise<HTMLTableElement|undefined> {
@@ -206,73 +204,34 @@ async function fetchAndShowOrdersByRange(
       },
     );
 
-    return await azad_table.display(
+    const table = await azad_table.display(
       orders,
       tableType,
       beautifulTable,
-      ports.getBackgroundPort,
-      client,
       () => isCurrentScrape(scrapeId),
     );
+    if (table && _stats.get(stats.OStatsKey.LIST_PAGE_FAILURE_COUNT) > 0) {
+      const warning = document.createElement('p');
+      warning.textContent =
+        'Some Amazon order pages could not be read. This export may be incomplete.';
+      table.before(warning);
+    }
+    return table;
   } finally {
     await reportScrapeComplete(scrapeId);
-  }
-}
-
-async function registerContentScript(isIframeWorker: boolean) {
-  const pgType = pageType.getPageType();
-
-  ports.addMessageListener(
-    msg => {
-      try {
-        handleMessageFromBackground(pgType, msg as Record<string, unknown>);
-      } catch (ex) {
-        console.error(`msg handler caught ${ex} while processing ${JSON.stringify(msg)}`);
-      }
-    }
-  );
-
-  const bg_port = await ports.getBackgroundPort();
-
-  if (bg_port) {
-    if (isIframeWorker) {
-      void iframeWorker.requestInstructions(ports.getBackgroundPort);
-    }
-  } else {
-    console.warn('no background port in registerContentScript()');
-  }
-
-  console.log('AZAD_DIAGNOSTICS: inject.ts script registered with background port');
-}
-
-function handleMessageFromBackground(pageType: string, msg: Record<string, unknown>): void {
-  switch(pageType) {
-    case 'azad_inject':
-      handleMessageFromBackgroundToRootContentPage(msg);
-      break;
-    case 'azad_iframe_worker':
-      void iframeWorker.handleInstructionsResponse(msg);
-      break;
-    default:
-      console.warn('unknown pageType:', pageType);
   }
 }
 
 function handleMessageFromBackgroundToRootContentPage(msg: Record<string, unknown>): void {
   const action = msg.action as string;
   switch(action) {
-    case 'dump_order_detail':
-      resetScheduler('dump_order_detail');
-      azad_table.dumpOrderDiagnostics(msg.order_id as string, getScheduler);
-      break;
     case 'scrape_years':
       {
         const years = msg.years as number[] | undefined;
-        const client = msg.client as string;
         const tableType = (msg.table_type as string) || 'orders';
         const scrapeId = msg.scrape_id as string | undefined;
         if (years) {
-          void fetchAndShowOrdersByYears(years, client, tableType, scrapeId);
+          void fetchAndShowOrdersByYears(years, tableType, scrapeId);
         } else {
           void reportScrapeComplete(scrapeId);
         }
@@ -282,58 +241,30 @@ function handleMessageFromBackgroundToRootContentPage(msg: Record<string, unknow
       {
         const start_date: Date = new Date(msg.start_date as string);
         const end_date: Date = new Date(msg.end_date as string);
-        const client = msg.client as string;
         const tableType = (msg.table_type as string) || 'orders';
         const scrapeId = msg.scrape_id as string | undefined;
         void fetchAndShowOrdersByRange(
           start_date,
           end_date,
           true,
-          client,
           tableType,
           scrapeId,
         );
       }
       break;
-    case 'start_iframe_worker':
-      {
-        const url = urls.normalizeUrl(msg.url as string, urls.getSite());
-        iframeWorker.createIframe(url, msg.guid as string, msg.purpose as string);
-      }
-      break;
-    case 'remove_iframe_worker':
-      iframeWorker.removeIframeWorker(msg.guid as string);
-      break;
-    case 'transactions':
-      {
-        console.log('got transactions', msg.transactions);
-        const client = msg.client as string;
-        void (async ()=>{
-          if (!pageType.isWorker()) {
-            await azad_table.display(
-              Promise.resolve(msg.transactions as transaction.Transaction[]),
-              'transactions',
-              true,
-              ports.getBackgroundPort,
-              client,
-            );
-          }
-        })();
-      }
+    case 'get_periods':
+      void ports.getBackgroundPort().then(port => {
+        port?.postMessage({ action: 'periods', periods: availablePeriods });
+      });
       break;
     case 'clear_cache':
       getScheduler().cache().clear();
-      transaction.clearCache();
-      periods.YearsCache.clear();
       notice.showNotificationBar(
         'Amazon Order History Reporter Chrome' +
           ' Extension\n\n' +
           'Cache cleared',
         document
       );
-      break;
-    case 'force_logout':
-      signin.forceLogOut('https://' + SITE);
       break;
     case 'scrape_state':
       if (msg.scrape) {
@@ -349,17 +280,11 @@ function handleMessageFromBackgroundToRootContentPage(msg: Record<string, unknow
   }
 }
 
-async function initialiseContentScript(): Promise<void> {
-  console.log('Amazon Order History Reporter content script initialising');
-  console.log(git_hash.text());
-
-  const isWorker = pageType.isWorker();
-  await registerContentScript(isWorker);
-
-  if (!pageType.isIframe()) {
-    document.documentElement.setAttribute('data-azad-extension-id', chrome.runtime.id);
-    void periods.advertisePeriods();
-  }
+let availablePeriods: number[] = [];
+if (window.top === window && isOrderPage(location.href)) {
+  availablePeriods = periods.periodsFromDoc(document);
+  ports.addMessageListener(msg =>
+    handleMessageFromBackgroundToRootContentPage(msg as Record<string, unknown>)
+  );
+  void ports.getBackgroundPort();
 }
-
-initialiseContentScript();

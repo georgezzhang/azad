@@ -8,10 +8,8 @@ import * as order_util from './order_util';
 import * as colspec from './colspec';
 import * as csv from './csv';
 import * as datatable_wrap from './datatable_wrap';
-import * as diagnostic_download from './diagnostic_download';
 import * as notice from './notice';
 import * as progress_bar from './progress_bar';
-import * as request_scheduler from './request_scheduler';
 import * as settings from './settings';
 import * as stats from './statistics';
 import * as table_config from './table_config';
@@ -23,7 +21,7 @@ import * as util from './util';
 // and instead build a TableSettings class that can be passed around.
 // e.g. less spooky action at a distance.
 
-const order_map: Record<string, azad_order.IOrder> = {};
+let lastSeenProgressRatio = -1.0;
 let progress_indicator: progress_bar.IProgressIndicator|null = null;
 
 function appendCell(
@@ -127,18 +125,6 @@ async function addItemTable(
   const items = await order_util.enriched_items_from_orders(orders);
   return addTable(doc, items, cols);
 }
-
-async function addShipmentsTable(
-  doc: HTMLDocument,
-  orders: azad_order.IOrder[],
-  cols: Promise<colspec.ColSpec[]>
-): Promise<HTMLTableElement> {
-  settings.getBoolean('');
-  const shipments = await order_util.enriched_shipments_from_orders(orders);
-  return addTable(doc, shipments, cols);
-}
-
-
 
 async function addTable(
     doc: HTMLDocument,
@@ -273,8 +259,6 @@ async function reallyDisplay(
   entities: azad_entity.IEntity[],
   tableType: string,
   beautiful: boolean,
-  getBackgroundPort: ()=>Promise<chrome.runtime.Port | null>,
-  client: string,
   shouldRender: () => boolean = () => true,
 ): Promise<HTMLTableElement | undefined> {
   if (!shouldRender()) {
@@ -284,37 +268,15 @@ async function reallyDisplay(
 
   console.log(`amazon_order_history_table.reallyDisplay starting for ${tableType}`);
 
-  if (tableType !== 'transactions') {
-    for (const entry in order_map) {
-      delete order_map[entry];
-    }
-  }
-
   util.clearBody();
   banner.addBanner(`Rendering ${tableType}...`);
 
-  if (tableType !== 'transactions') {
-    addProgressBar();
-    const orders = entities as azad_order.IOrder[];
-    orders.forEach( order => {
-      order.id().then(
-        id => { order_map[id] = order; },
-        err => {
-          const errs = util.stringifyError(err);
-          const msg = `reallyDisplay caught ${errs} while reading id`;
-          console.debug(msg);
-        },
-      );
-    });
-  }
-
+  addProgressBar();
   const cols = table_config.getCols(tableType);
 
   let table_promise: Promise<HTMLTableElement>;
   if (tableType === 'items') {
     table_promise = addItemTable(document, entities as azad_order.IOrder[], cols);
-  } else if (tableType === 'shipments') {
-    table_promise = addShipmentsTable(document, entities as azad_order.IOrder[], cols);
   } else {
     table_promise = addTable(document, entities, cols);
   }
@@ -337,12 +299,12 @@ async function reallyDisplay(
       util.addButton(
         'plain table',
         function() { display(
-          Promise.resolve(entities), tableType, false, getBackgroundPort, client,
+          Promise.resolve(entities), tableType, false,
         ); },
         'azad_table_button'
       );
 
-      addCsvButton(entities, tableType, getBackgroundPort);
+      addCsvButton(entities, tableType);
       datatable_wrap.init(cols);
     } else {
       util.removeButton('plain table');
@@ -350,26 +312,15 @@ async function reallyDisplay(
       util.addButton(
         'data table',
         function() { display(
-          Promise.resolve(entities), tableType, true, getBackgroundPort, client,
+          Promise.resolve(entities), tableType, true,
         ); },
         'azad_table_button'
       );
 
-      addCsvButton(entities, tableType, getBackgroundPort);
+      addCsvButton(entities, tableType);
     }
   });
 
-  (await getBackgroundPort())?.postMessage({
-    action: 'remote_log_with_user_id',
-    log_msg: {
-      operation: `display.${tableType}`,
-      status: 'complete',
-      rowCount: (table.rows.length).toString(),
-      client,
-    },
-  });
-
-  console.log('azad.reallyDisplay returning');
   return table;
 }
 
@@ -383,7 +334,6 @@ function addProgressBar(): void {
 function addCsvButton(
   entities: azad_entity.IEntity[],
   tableType: string,
-  getBackgroundPort: ()=>Promise<chrome.runtime.Port | null>,
 ): void {
   const title = "download spreadsheet ('.csv')";
 
@@ -394,9 +344,7 @@ function addCsvButton(
         Promise.resolve(entities),
         tableType,
         false,
-        getBackgroundPort,
-        'Azad UI',
-      );
+          );
 
       if (!table) {
         return;
@@ -416,8 +364,6 @@ export async function display(
   entities_promise: Promise<azad_entity.IEntity[]>,
   tableType: string,
   beautiful: boolean,
-  getBackgroundPort: ()=>Promise<chrome.runtime.Port | null>,
-  client: string,
   shouldRender: () => boolean = () => true,
 ): Promise<HTMLTableElement | undefined> {
   const entities = await entities_promise;
@@ -444,8 +390,6 @@ export async function display(
     entities,
     tableType,
     beautiful,
-    getBackgroundPort,
-    client,
     shouldRender,
   );
 
@@ -458,55 +402,6 @@ export async function display(
   return table_promise;
 }
 
-export function dumpOrderDiagnostics(
-  order_id: string,
-  getScheduler: () => request_scheduler.IRequestScheduler,
-) {
-  console.log('dumpOrderDiagnostics: ' + order_id);
-  const order = order_map[order_id];
-
-  if (!order) {
-    window.alert(
-      `This is a message from Amazon Order History Reporter, not Amazon.\nOrder data not (yet) available.\nTo build an order dump file I need to have loaded the order on one of the order-focussed output tables:\n1. Click one of the first three radio buttons\n2. Scrape the year that has your chosen order (${order_id}) in it\n3. Retry the dump file generation for ${order_id} on the resulting table.`
-    );
-
-    return;
-  }
-
-  const utc_today = new Date().toISOString().substr(0,10);
-  const file_name = order_id + '_' + utc_today + '.json';
-
-  azad_order.assembleDiagnostics(order, getScheduler).then(
-    async diagnostics => {
-      try {
-        const previous = await stats.Counters.load();
-        const updated = previous.add(stats.Counters.stats);
-        diagnostics['strategy_stats_last'] = JSON.parse(stats.Counters.stats.serialize());
-        diagnostics['strategy_stats_all'] = JSON.parse(updated.serialize());
-      } catch (ex) {
-        console.warn('Could not add statistics to diagnostics', ex);
-      }
-      return diagnostic_download.save_json_to_file(
-        diagnostics,
-        file_name
-      );
-    }
-  ).then(
-    () => {
-      const msg = 'Debug file ' + file_name + ' saved.';
-      console.log(msg);
-      notice.showNotificationBar(msg, document);
-    },
-    err => {
-      const msg = 'Failed to create debug file: ' + file_name +
-        ' ' + err;
-      console.warn(msg);
-      notice.showNotificationBar(msg, document);
-    }
-  );
-}
-
-let lastSeenProgressRatio: number = -1.0;
 export function updateProgressBar(statistics: stats.Statistics): void {
   if (progress_indicator) {
     const completed = statistics.get(stats.OStatsKey.COMPLETED_COUNT);
@@ -520,10 +415,6 @@ export function updateProgressBar(statistics: stats.Statistics): void {
 
       if (ratio && ratio != lastSeenProgressRatio) {
         progress_indicator.update_progress(ratio);
-
-        if (ratio == 1.0) {
-          stats.Counters.logAndSave();
-        }
 
         lastSeenProgressRatio = ratio;
       }

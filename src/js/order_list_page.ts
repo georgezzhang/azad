@@ -1,7 +1,5 @@
 /* Copyright(c) 2023 Philip Mulcahy. */
 
-import * as business from './business';
-import * as dom2json from './dom2json';
 import * as extraction from './extraction';
 import * as order_header from './order_header';
 import * as request from './request';
@@ -69,23 +67,20 @@ async function get_page_of_headers(
   const aUrl = await urlGenerator(site, year, start_order_number);
   const url = aUrl.url;
   const urlTemplate = aUrl.template;
-  const pageReadyXpath = '//*[contains(@class, "yohtmlc-order-id")]';
   const cachePolicy = listPageCachePolicy(year, start_order_number);
   const priority = start_order_number == 0 ? '00000' : '2';
 
-  const pdp = request.makeAsyncDynamicRequest(
+  const pdp = request.makeAsyncStaticRequest(
     url,
     'get_page_of_headers',
     (evt) => translateOrdersPage(evt, year.toString()),
-    pageReadyXpath,
     scheduler,
     priority,
     cachePolicy.nocache,
     `order_list_page.get_page_of_headers: ${start_order_number}`,  // context
     {
       maxAgeMillis: cachePolicy.maxAgeMillis,
-      // A page with zero order cards may just be one that failed to render in
-      // time; never cache it so later scrapes can try again.
+      // An empty page may be transient. Try again on the next scrape.
       shouldCache: (pageData: OrderHeaderPageData) =>
         pageData.headers.length > 0,
     },
@@ -343,17 +338,12 @@ export async function getHeaders(
     }
   }
 
-  const isBusinessAcct: boolean = await business.isBusinessAccount();
-
-  const urlGenerators: headerPageUrlGenerator[] = isBusinessAcct ?
-    [business.getOrderHeadersSequencePageURL] :
-    selectTemplates(site).map(
-      template => function(site, year, index) {
-        const url = generateQueryString(site, year, index, template);
-        return Promise.resolve({template, url});
-      }
-    );
-
+  const urlGenerators: headerPageUrlGenerator[] = US_TEMPLATES.map(
+    template => async (site, year, index) => ({
+      template,
+      url: generateQueryString(site, year, index, template),
+    }),
+  );
   const presults = urlGenerators.map(ug => safelyFetchHeadersForTemplate(ug));
   const results = await util.get_settled_and_discard_rejects(presults);
   reportFailedPages(year, results, scheduler);
@@ -381,34 +371,11 @@ const BASE_DIGITAL_URL_TEMPLATE_0 = 'https://%(site)s/gp/legacy/order-history?' 
 const BASE_DIGITAL_URL_TEMPLATE_1 = BASE_URL_TEMPLATE +
   '&orderFilter=digital';
 
-const TEMPLATE_BY_SITE: Map<string, string[]> = new Map<string, string[]>([
-  ['www.amazon.ca', [BASE_URL_TEMPLATE + '&language=en_US']],
-  ['www.amazon.co.jp', [BASE_URL_TEMPLATE]],
-  ['www.amazon.co.uk', [BASE_URL_TEMPLATE]],
-  ['www.amazon.com',
-    [
-      BASE_URL_TEMPLATE + '&language=en_US',
-      BASE_DIGITAL_URL_TEMPLATE_0 + '&language=en_US',
-      BASE_DIGITAL_URL_TEMPLATE_1 + '&language=en_US',
-    ],
-  ],
-  ['www.amazon.com.au', [BASE_URL_TEMPLATE]],
-  ['www.amazon.com.mx', [BASE_URL_TEMPLATE + '&language=en_US']],
-  ['www.amazon.de', [BASE_URL_TEMPLATE + '&language=en_GB']],
-  ['www.amazon.es', [BASE_URL_TEMPLATE + '&language=en_GB']],
-  ['www.amazon.fr', [BASE_URL_TEMPLATE + '&language=en_GB']],
-  ['www.amazon.in', [BASE_URL_TEMPLATE + '&language=en_GB']],
-  ['www.amazon.it', [BASE_URL_TEMPLATE + '&language=en_GB']],
-  ['other', [BASE_URL_TEMPLATE + '&language=en_US']],
-]);
-
-function selectTemplates(site: string): string[] {
-  if (TEMPLATE_BY_SITE.has(site)) {
-    return TEMPLATE_BY_SITE.get(site)!;
-  } else {
-    return TEMPLATE_BY_SITE.get('other')!;
-  }
-}
+const US_TEMPLATES = [
+  BASE_URL_TEMPLATE + '&language=en_US',
+  BASE_DIGITAL_URL_TEMPLATE_0 + '&language=en_US',
+  BASE_DIGITAL_URL_TEMPLATE_1 + '&language=en_US',
+];
 
 function generateQueryString(
   site: string,
@@ -447,8 +414,8 @@ function reallyTranslateOrdersPage(
   evt: request.AzadResponseEvent,
   period: string,  // log description of the period we are fetching orders for.
 ): OrderHeaderPageData {
-  const xhr = evt.target as XMLHttpRequest;
-  const doc = util.parseStringToDOM(xhr.responseText);
+  const response = evt.target;
+  const doc = util.parseStringToDOM(response.responseText);
   let ordersElem;
 
   try {
@@ -473,26 +440,10 @@ function reallyTranslateOrdersPage(
     ordersElem,
   ).map( node => <HTMLElement>node );
 
-  const serialized_order_elems = order_elems.map(
-      elem => dom2json.toJSON(elem, getCachedAttributeNames())
-
-  );
-
-  if ( !serialized_order_elems.length ) {
-    console.error(
-      'no order elements in converted order list page for ' + period + ': ' +
-      xhr.responseURL
-    );
-  }
-
   const headers = order_elems.map(
-    elem => order_header.extractOrderHeader(elem, xhr.responseURL));
+    elem => order_header.extractOrderHeader(elem, response.responseURL));
 
   return {
     headers,
   };
-}
-
-function getCachedAttributeNames() {
-  return new Set<string>(['class', 'href', 'id', 'style']);
 }

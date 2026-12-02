@@ -31,10 +31,19 @@ export function defaulted_call<T>(
 }
 
 export function parseStringToDOM(html: string) {
-    if ( typeof(DOMParser) !== 'undefined' ) {
-        // We're in a browser:
-        const parser = new DOMParser();
-        return parser.parseFromString( html, 'text/html' );
+    if (typeof DOMParser !== 'undefined') {
+        // A template's contents belong to an inert document. Keep fetched
+        // markup there so scripts, images, and frames cannot load resources.
+        const detached = document.implementation.createHTMLDocument();
+        const template = detached.createElement('template');
+        template.innerHTML = html;
+        const inert = template.content.ownerDocument;
+        const root = inert.createElement('html');
+        const body = inert.createElement('body');
+        root.appendChild(body);
+        inert.appendChild(root);
+        body.appendChild(template.content);
+        return inert;
     } else {
         // DOMParse not present in node.js, so we need to get our own: jsdom.
         // We don't use jsdom all the time, because it in turn requires the
@@ -169,9 +178,6 @@ export function removeButton(name: string) {
 export function clearBody(): void {
     Array.from(document.body.children).forEach(
         function(elem: Element) {
-            if (elem.id === 'azad-iframe-box') {
-                return;
-            }
             if( !(
                 elem.hasAttribute('class') &&
                 elem.getAttribute('class')!.includes('order_reporter_') &&
@@ -279,14 +285,6 @@ export function is_promise(candidate: unknown): boolean {
     return false;
   }
   return 'then' in candidate && typeof (candidate as { then: unknown }).then === 'function';
-}
-
-export function safe_new_tab_link(url: string, title: string): string {
-  return '<a ' +
-         'href="' + url + '" ' +
-         'target="_blank" ' +
-         'rel="noopener noreferrer"' +
-         '>' + title + '</a>';
 }
 
 /**

@@ -1,56 +1,20 @@
 {
   "manifest_version": 3,
-  "name": "Amazon Order History Reporter",
+  "name": "Amazon US Order CSV",
   "content_security_policy": {
-    "extension_pages":
-      "script-src 'self'; object-src 'self'; connect-src https://extensionpay.com https://azad-extension.co.uk"
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
   },
   "permissions": [
-    "contextMenus",
-    "cookies",
     "storage"
   ],
   "background": {
     "service_worker": "background.bundle.js"
   },
-  "host_permissions": [
-    "https://www.amazon.ae/",
-    "https://www.amazon.ca/",
-    "https://www.amazon.co.jp/",
-    "https://www.amazon.co.uk/",
-    "https://www.amazon.com.au/",
-    "https://www.amazon.com.be/",
-    "https://www.amazon.com.mx/",
-    "https://www.amazon.com/",
-    "https://www.amazon.de/",
-    "https://www.amazon.es/",
-    "https://www.amazon.fr/",
-    "https://www.amazon.in/",
-    "https://www.amazon.ie/",
-    "https://www.amazon.it/",
-    "https://www.amazon.nl/",
-    "https://www.amazon.sa/",
-    "https://azad-extension.co.uk/"
-  ],
+  "host_permissions": [],
   "content_scripts": [
     {
       "matches": [
-        "https://www.amazon.ae/*",
-        "https://www.amazon.ca/*",
-        "https://www.amazon.co.jp/*",
-        "https://www.amazon.co.uk/*",
-        "https://www.amazon.com.au/*",
-        "https://www.amazon.com.be/*",
-        "https://www.amazon.com.mx/*",
-        "https://www.amazon.com/*",
-        "https://www.amazon.de/*",
-        "https://www.amazon.es/*",
-        "https://www.amazon.fr/*",
-        "https://www.amazon.ie/*",
-        "https://www.amazon.in/*",
-        "https://www.amazon.it/*",
-        "https://www.amazon.nl/*",
-        "https://www.amazon.sa/*"
+        "https://www.amazon.com/your-orders/orders*"
       ],
       "css": [
         "dataTables.dataTables.min.css",
@@ -60,11 +24,11 @@
       "js": [
         "inject.bundle.js"
       ],
-      "all_frames": true
+      "all_frames": false
     }
   ],
   "action": {
-    "default_title": "Amazon Order History Reporter",
+    "default_title": "Amazon US Order CSV",
     "default_popup": "popup.html"
   },
   "icons": {

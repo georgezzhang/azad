@@ -1,5 +1,27 @@
 # Azad: amazon order history reporter chrome extension
 
+## Amazon US personal fork
+
+This build exports Orders and Items CSV files from the active Amazon US Your
+Orders tab. The fork has no commercial integration. The upstream project and
+its historical documentation are credited below.
+
+Build with Node.js 24 and npm:
+
+```sh
+npm ci --ignore-scripts
+npm run build
+```
+
+Open `chrome://extensions`, enable Developer mode, and choose **Load unpacked**.
+Select the repository's `build/` directory. Refresh the Amazon US Your Orders
+tab after installing or reloading the extension. Open the extension popup,
+select Orders or Items and a year or recent-month range, then use the CSV
+download button in the results tab. Java is only needed to generate the legacy
+transaction parser for the existing test suite.
+
+## Upstream project
+
 ## Official installation page
 https://chrome.google.com/webstore/detail/amazon-order-history-repo/mgkilgclilajckgnedgjgnfdokkgnibi
 

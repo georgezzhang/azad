@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "src/js/background.ts",
+    "src/js/control.ts",
+    "src/js/inject.ts",
+    "src/js/typings.d.ts"
+  ]
+}

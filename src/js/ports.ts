@@ -1,6 +1,5 @@
 /* Copyright(c) 2025 Philip Mulcahy. */
 
-import * as pageType from './page_type';
 
 let background_port: chrome.runtime.Port | null = null;
 const messageListeners: ((msg: unknown) => void)[] = [];
@@ -23,19 +22,7 @@ export function removeMessageListener(listener: (msg: unknown) => void): void {
 }
 
 async function initialiseBackgroundPort(): Promise<void> {
-  const isWorker = pageType.isWorker();
-  const isIframe = pageType.isIframe();
-
-  if (isIframe && !isWorker) {
-    // This extension didn't make this iframe,
-    // so it (the iframe) doesn't need to receive messages.
-    return;
-  }
-
-  const portUID: string = new Date().getUTCMilliseconds().toString();
-  const pgType = pageType.getPageType();
-  const portName = `${pgType}:${portUID}`;
-  console.log(`AZAD_DIAGNOSTICS: initialiseBackgroundPort creating new port ${portName}`);
+  const portName = `azad_inject:${crypto.randomUUID()}`;
   background_port = chrome.runtime.connect({name: portName});
 
   for (const listener of messageListeners) {
@@ -49,7 +36,7 @@ async function initialiseBackgroundPort(): Promise<void> {
   const keepaliveIntervalId = setInterval(sendOneKeepalive, 10_000);
 
   background_port.onDisconnect.addListener( _port => {
-    console.warn(`AZAD_DIAGNOSTICS: background port disconnected ${pgType} ${portName}`);
+    console.warn(`AZAD_DIAGNOSTICS: background port disconnected ${portName}`);
     clearInterval(keepaliveIntervalId);
     background_port = null;
   });

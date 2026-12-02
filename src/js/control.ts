@@ -5,9 +5,10 @@
 import $ from 'jquery';
 import * as settings from './settings';
 import * as util from './util';
-import * as git_hash from '../generated/git_hash';
-import * as periods from './periods';
 import { ScrapeSnapshot, ScrapeState } from './scrape';
+
+// Keep library callback exceptions out of the browser console.
+$.Deferred.exceptionHook = undefined;
 
 interface BackgroundMessage {
   action: string;
@@ -17,25 +18,10 @@ interface BackgroundMessage {
     [key: string]: number;
   };
   purpose?: string;
-  authorisation_status?: boolean;
+  periods?: number[];
   active_label?: string;
   scrape?: ScrapeSnapshot;
 }
-
-$(document).ready(function() {
-  $('body').on(
-    'click',
-    'a',
-    function(event: JQuery.ClickEvent) {
-      const a: HTMLAnchorElement = event.currentTarget as HTMLAnchorElement;
-      const href: string|null = a.getAttribute('href');
-      if (href !== null && typeof(href) != 'undefined') {
-        chrome.tabs.create({url: href});
-      }
-      return false;
-    }
-  );
-});
 
 function updateStateText(state_string: string) {
   console.log('updateStateText', state_string);
@@ -44,7 +30,7 @@ function updateStateText(state_string: string) {
 
 function activateIdle(): void {
   console.log('activateIdle');
-  actionsShowOnly(['azad_clear_cache', 'azad_force_logout', 'azad_hide_controls']);
+  actionsShowOnly(['azad_clear_cache', 'azad_hide_controls']);
 }
 
 function activateScrapingUI(years: number[] | string | undefined): void {
@@ -63,26 +49,13 @@ function activateScrapingUI(years: number[] | string | undefined): void {
 function activateDone(purpose: string | undefined): void {
   console.log('activateDone');
   actionsShowOnly([
-    'azad_clear_cache', 'azad_force_logout', 'azad_hide_controls'
+    'azad_clear_cache', 'azad_hide_controls'
   ]);
   updateStateText(purpose || '');
 }
 
 function actionsShowOnly(button_ids: string[]): void {
   $('.azad_action').addClass('hidden');
-  button_ids.forEach( id => $('#' + id).removeClass('hidden') );
-}
-
-function showNormalPage(): void {
-  pagesShowOnly(['azad_page_actions', 'azad_page_default']);
-}
-
-function showExtensionPay(): void {
-  pagesShowOnly(['azad_page_actions', 'azad_page_extensionpay']);
-}
-
-function pagesShowOnly(button_ids: string[]): void {
-  $('.azad_control_page').addClass('hidden');
   button_ids.forEach( id => $('#' + id).removeClass('hidden') );
 }
 
@@ -115,8 +88,7 @@ let background_port: chrome.runtime.Port|null = null;
 function connectToBackground() {
   console.log('connectToBackground');
 
-  // @ts-expect-error: tsc objects to null first parameter for connect();
-  background_port = chrome.runtime.connect(null, { name: 'azad_control' });
+  background_port = chrome.runtime.connect({ name: 'azad_control' });
 
   background_port.onDisconnect.addListener(() => {
     console.warn('AZAD_DIAGNOSTICS: control.ts background_port disconnected');
@@ -133,12 +105,12 @@ function connectToBackground() {
           $('#azad_statistics').text(text);
         }
         break;
-      case 'authorisation_status':
-        {
-          console.info('control got authorisation_status message');
-          const authorised = msg.authorisation_status ?? false;
-          handleAuthorisationMessage(authorised);
-        }
+      case 'periods':
+        renderPeriods(msg.periods ?? []);
+        break;
+      case 'export_unavailable':
+        activateIdle();
+        updateStateText('Select Orders or Items');
         break;
       case 'scrape_state':
         if (msg.scrape) {
@@ -159,35 +131,12 @@ function connectToBackground() {
     }
   });
 
-  background_port.postMessage(
-    {action: 'check_feature_authorized', feature_id: 'premium_preview'});
+  background_port.postMessage({ action: 'get_periods' });
 }
 
-function startPeriodsLoop(): void {
-  let oldPeriods: number[] = [];
-
-  async function checkPeriods(): Promise<void> {
-    const newPeriods: number[] = await periods.getPeriods(true);
-
-    if (!util.arrayEquals(newPeriods, oldPeriods)) {
-      const months = newPeriods.filter(p => (p <= 12));
-      const years = newPeriods.filter(p => (p >= 2000));
-      oldPeriods = newPeriods;
-      await showMonthsButtons(months);
-      showYearButtons(years);
-    }
-  }
-
-  checkPeriods();
-  setInterval(checkPeriods, 1000);
-}
-
-function handleAuthorisationMessage(authorised: boolean): void {
-  const authorised_html = authorised ?
-    'Preview/Premium features <b>enabled</b>' :
-    'Preview/Premium features <b>disabled</b>';
-
-  $('#azad_extensionpay_status').html(authorised_html);
+function renderPeriods(periods: number[]): void {
+  showMonthsButtons(periods.filter(p => p <= 12));
+  showYearButtons(periods.filter(p => p >= 2000));
 }
 
 function registerActionButtons() {
@@ -201,16 +150,6 @@ function registerActionButtons() {
       }
     });
 
-    $('#azad_force_logout').on('click', () => {
-      console.log('force logout clicked');
-      if (background_port) {
-        console.log('force logout clicked');
-        background_port.postMessage({action: 'force_logout'});
-      } else {
-        console.warn('force logout clicked, but I have no background port');
-      }
-    });
-
     $('#azad_stop').on('click', () => {
       console.log('stop clicked');
       handleStopClick();
@@ -221,46 +160,9 @@ function registerActionButtons() {
       window.close();
     });
 
-    $('#azad_payment_ui_button').on('click', () => {
-      if (background_port) {
-        console.log('show payment UI clicked');
-        background_port.postMessage({action: 'show_payment_ui'});
-      } else {
-        console.warn('show payment UI clicked, but I have no background port');
-      }
-    });
-
-    $('#azad_extpay_login_button').on('click', () => {
-      if (background_port) {
-        console.log('show extpay login clicked');
-        background_port.postMessage({action: 'show_extpay_login_ui'});
-      } else {
-        console.warn('show extpay log-in UI clicked, but I have no background port');
-      }
-    });
-
-    $('#azad_extpay_console_button').on('click', () => {
-      if (background_port) {
-        console.log('show extpay console clicked');
-        background_port.postMessage({action: 'show_extpay_console'});
-      } else {
-        console.warn('show extpay console clicked, but I have no background port');
-      }
-    });
   } catch(ex) {
     console.warn('registerActionButtons caught: ' + ex);
   }
-}
-
-function registerPageButtons(): void {
-  showNormalPage();
-  $('#azad_switch_extensionpay').on('click', () => {
-    showExtensionPay();
-  });
-
-  $('#azad_switch_default').on('click', () => {
-    showNormalPage();
-  });
 }
 
 function showYearButtons(years: number[]) {
@@ -277,22 +179,11 @@ function showYearButtons(years: number[]) {
 }
 
 function maybeShowMissingYearsMessage(gotSomeYears: boolean) {
-  document
-    .getElementById('azad_year_missing_message')!
-    .innerHTML = gotSomeYears ?
-      '' :
-      '<span>No scrapeable years found. ' +
-      'It is likely you don\'t have a tab open that ' +
-      'can see your amazon orders or it hasn\'t had enough time to find the ' +
-      'available years yet. ' +
-      'It needs to be open on your chosen ' +
-      'amazon country site, <b>and</b> logged in to your account.</span>' +
-      '<br/>' +
-      'See <a href="https://github.com/philipmulcahy/azad/issues/280">' +
-      'this article</a> for more.';
+  document.getElementById('azad_year_missing_message')!.textContent =
+    gotSomeYears ? '' : 'Open Your Orders on Amazon US to select a date range.';
 }
 
-async function showMonthsButtons(month_counts: number[]): Promise<void> {
+function showMonthsButtons(month_counts: number[]): void {
   console.log('show month buttons', month_counts);
   $('.azad_months_button').remove();
   const classes = 'azad_months_button';
@@ -321,7 +212,6 @@ async function handleYearClick(evt: JQuery.TriggeredEvent<HTMLElement, undefined
         action: 'scrape_years',
         years: years,
         table_type: tableType,
-        client: 'Azad UI',
       });
     } catch (ex) {
       console.log(ex);
@@ -337,7 +227,7 @@ function setVersion() {
     return;
   }
 
-  const text = git_hash.text();
+  const text = chrome.runtime.getManifest().version;
   elem.textContent = text;
 }
 
@@ -355,7 +245,6 @@ async function handleMonthsClick(evt: JQuery.TriggeredEvent<HTMLElement, undefin
       start_date: start_date,
       end_date: end_date,
       table_type: tableType,
-      client: 'Azad UI',
     });
   } else {
     console.warn('background_port not set');
@@ -371,7 +260,6 @@ function handleStopClick() {
 }
 
 function init() {
-  settings.startMonitoringSettingsStorage();
   settings.initialiseUi();
   settings.registerTableTypeRadioButtons();
   console.log('init');
@@ -379,8 +267,6 @@ function init() {
   activateIdle();
   connectToBackground();
   registerActionButtons();
-  registerPageButtons();
-  startPeriodsLoop();
 }
 
 $(document).ready( () => init() );

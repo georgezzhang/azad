@@ -22,4 +22,5 @@ export async function save(file_content_string: string, filename: string): Promi
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

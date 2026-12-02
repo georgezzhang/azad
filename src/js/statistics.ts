@@ -1,6 +1,5 @@
 /* Copyright(c) 2020-2025 Philip Mulcahy. */
 
-import * as gitHash from '../generated/git_hash';
 import * as urls from './url';
 
 export const OStatsKey = {
@@ -108,9 +107,6 @@ export class Counters {
   static readonly _site: string = urls.getSite();
   static readonly storageKey = 'Azad_StrategyStats_global';
 
-  static readonly _gitHash: string = gitHash.hash().substr(0, 8)
-    + (gitHash.isClean() ? '' : '*');
-
   readonly _stats = new Map<string, number>();
 
   static get stats(): Counters {
@@ -123,7 +119,6 @@ export class Counters {
 
   incrementBy(counterGroup: string, key: CounterKey, count: number): void {
     const completeKey = key.setLabel('group', counterGroup)
-                           .setLabel('git_hash', Counters._gitHash)
                            .setLabel('site', Counters._site);
 
     const ks = completeKey.toString();
@@ -172,22 +167,6 @@ export class Counters {
     return sum;
   }
 
-  static async load(): Promise<Counters> {
-    const results = await chrome.storage.local.get(Counters.storageKey);
-
-    if (Object.prototype.hasOwnProperty.call(results, Counters.storageKey)) {
-      const json = results[Counters.storageKey] as string;
-      return Counters.deserialize(json);
-    }
-
-    return new Counters();
-  }
-
-  async save(): Promise<void> {
-    const json = this.serialize();
-    return chrome.storage.local.set({[Counters.storageKey]: json});
-  }
-
   static toString(): string {
     return Counters._localStats.toString();
   }
@@ -205,21 +184,7 @@ export class Counters {
     return this.toLines().join('\n');
   }
 
-  static async logAndSave(): Promise<void> {
-    console.log('STRATEGYSTATS_LOCAL...');
-    for (const line of Counters.stats.toLines()) {
-      console.log(line);
-    }
 
-    const previous = await Counters.load();
-    const updated = previous.add(Counters._localStats);
-    updated.save();
-
-    console.log('STRATEGYSTATS_ALL...');
-    for (const line of updated.toLines()) {
-      console.log(line);
-    }
-  }
 }
 
 // (almost) stateless proxy for a partition of Counters

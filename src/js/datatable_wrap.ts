@@ -6,6 +6,9 @@ import * as colspec from './colspec';
 import * as sprintf from 'sprintf-js';
 import * as util from './util';
 
+// Keep library callback exceptions out of the browser console.
+$.Deferred.exceptionHook = undefined;
+
 interface IDataTableInstance {
   rows: () => { invalidate: () => void };
   draw: () => void;

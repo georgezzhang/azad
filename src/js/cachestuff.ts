@@ -44,8 +44,7 @@ interface Store {
   remove(key: string): Promise<void>;
 }
 
-// Only intended to allow tests to work outside of a chrome extension,
-// where chrome.storage.local is not available.
+// Scraped data is cached only in this JavaScript context.
 function CreateMockStore(): Store {
   const _store: Record<string, unknown> = {};
 
@@ -67,172 +66,11 @@ function CreateMockStore(): Store {
 }
 
 
-export function registerCacheListenerInBackgroundPage() {
-  chrome.runtime.onMessage.addListener(
-    function(request, _sender, responseCallback) {
-      const store = CreateRealStore();
-      switch(request.action) {
-        case 'azad-cache-get':
-          store.get(request.key).then(
-            value => {
-              responseCallback(value);
-              console.debug(
-                'azad-cache-get responding to', request.key, 'with', value);
-            },
-            err => {
-              const errs = util.stringifyError(err);
-              const msg = `while handling azad-cache-get we caught: ${errs}`;
-              console.debug(msg);
-            }
-          );
-          break;
-        case 'azad-cache-getkeys':
-          store.keys().then(
-            keys => responseCallback(keys),
-            err => {
-              const errs = util.stringifyError(err);
-              const msg = `while handling azad-cache-getkeys we caught: ${errs}`;
-              console.debug(msg);
-            },
-          );
-          break;
-        case 'azad-cache-set':
-          store.set(request.key, request.value).then(
-            response => responseCallback(response),
-            err => {
-              const errs = util.stringifyError(err);
-              const msg = `while handling azad-cache-set we caught: ${errs}`;
-              console.debug(msg);
-            },
-          );
-          break;
-        case 'azad-cache-remove':
-          store.remove(request.key).then(
-            response => responseCallback(response),
-            err => {
-              const errs = util.stringifyError(err);
-              const msg = `while handling azad-cache-remove we caught: ${errs}`;
-              console.debug(msg);
-            },
-          );
-          break;
-        default:
-          console.debug('ignoring action:', request.action);
-          break;
-      }
-
-      // return true is needed for responseCallback to deliver the actual
-      // result back to caller when we're doing asynchronous stuff to get the
-      // result.
-      return true;
-    }
-  );
-}
-
-
-// Use this class if you're in a content script, because chrome.storage.local
-// is not there, and this class can proxy your cache actions to the
-// service worker.
-function CreateRealStoreProxy(): Store {
-  return {
-    get: async function(key: string): Promise<unknown> {
-      return new Promise<unknown>( resolve => {
-        chrome.runtime.sendMessage(
-          {
-            action: 'azad-cache-get',
-            key: key,
-          },
-          resolve
-        );
-      }).then( response => {
-        console.debug('RealStoreProxy get', key, 'got', response);
-        return response;
-      });
-    },
-    keys: async function(): Promise<string[]> {
-      return new Promise<string[]>( resolve => {
-        chrome.runtime.sendMessage(
-          {
-            action: 'azad-cache-getkeys',
-          },
-          resolve
-        );
-      });
-    },
-    set: async function(key: string, value: unknown): Promise<void> {
-      return new Promise<void>( resolve => {
-        chrome.runtime.sendMessage(
-          {
-            action: 'azad-cache-set',
-            key: key,
-            value: value,
-          },
-          resolve
-        );
-      });
-    },
-    remove: async function(key: string): Promise<void> {
-      return new Promise<void>( resolve => {
-        chrome.runtime.sendMessage(
-          {
-            action: 'azad-cache-remove',
-            key: key,
-          },
-          resolve
-        );
-      });
-    },
-  };
-}
-
-// Store interface compliant wrapper for chrome.storage.local.
-// This only works in your background/service-worker page.
-function CreateRealStore(): Store {
-  return {
-    get: async function(key: string): Promise<unknown> {
-      const entries = (await chrome.storage.local.get(key)) as Record<string, unknown>;
-      if (Object.keys(entries).length) {
-        return Object.values(entries)[0];
-      }
-      return null;
-    },
-    keys: async function(): Promise<string[]> {
-      const entries = await new Promise<Record<string, unknown>>(
-        resolve => chrome.storage.local.get(null, items => resolve(items || {}))
-      );
-      const keys = Object.keys(entries);
-      return keys;
-    },
-    set: function(key: string, value: unknown): Promise<void> {
-      const entry: Record<string, unknown> = {};
-      entry[key] = value;
-      return chrome.storage.local.set(entry);
-    },
-    remove: async function(key: string): Promise<void> {
-      return new Promise<void>(
-        resolve => chrome.storage.local.remove(key, () => resolve())
-      );
-    },
-  };
-}
-
-function CreateStore(): Store {
-  try {
-    typeof( chrome.storage.local );
-  } catch (_ex) {
-    // We're not in an extension, so we'll have to make do with an in-memory
-    // substitute that we can use to allow tests to proceed.
-    return CreateMockStore();
-  }
-
-  return CreateRealStoreProxy();
-}
-
 function millisNow() {
     return (new Date()).getTime();
 }
 
-const store: Store = CreateStore();
+const store: Store = CreateMockStore();
 
 // Replace datey strings with equivalent Dates.
 // Why? Because JSON.stringify and then JSON.parse
@@ -298,19 +136,16 @@ interface PackedCacheEntry {
 
 const CACHE_KEY_PREFIX = 'AZAD_';
 
+// Clean up data left by an earlier version of this extension.
 export async function clearAllCachesInBackground(
-  targetStore?: Store,
+  targetStore: Pick<Store, 'keys' | 'remove'> = {
+    keys: async () => Object.keys(await chrome.storage.local.get()),
+    remove: key => chrome.storage.local.remove(key),
+  },
 ): Promise<number> {
-  const activeStore = targetStore ?? (
-    typeof chrome !== 'undefined' && chrome.storage?.local
-      ? CreateRealStore()
-      : store
-  );
-
-  const keys = await activeStore.keys();
-  const cacheKeys = keys.filter(k => k.startsWith(CACHE_KEY_PREFIX));
-  await Promise.all(cacheKeys.map(k => activeStore.remove(k)));
-  console.log(`Cleared ${cacheKeys.length} AZAD cache entries from background storage`);
+  const keys = await targetStore.keys();
+  const cacheKeys = keys.filter(key => key.startsWith(CACHE_KEY_PREFIX));
+  await Promise.all(cacheKeys.map(key => targetStore.remove(key)));
   return cacheKeys.length;
 }
 

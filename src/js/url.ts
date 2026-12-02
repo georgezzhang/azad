@@ -2,22 +2,42 @@
 
 'use strict';
 
+const AMAZON_ORIGIN = 'https://www.amazon.com';
+const REQUEST_PATHS: ReadonlyMap<string, RegExp> = new Map([
+  ['get_page_of_headers', /^\/(?:your-orders\/orders|gp\/legacy\/order-history)\/?$/],
+  ['extractDetailPromise', /^\/(?:your-orders\/order-details|gp\/(?:your-account|css)\/order-details|gp\/digital\/your-account\/order-summary\.html|gp\/digital\/order-summary)\/?$/],
+  ['get_items', /^\/your-orders\/(?:[a-z-]+\/)?item-details\/?$/],
+  ['fetch_payments', /^\/gp\/(?:css\/summary\/print\.html|digital\/your-account\/order-summary\.html)(?:\/ref=[^/]*)?$/],
+  ['getCategoryForProduct', /^\/(?:[\w%-]+\/)?(?:dp|gp\/product|product)\/[A-Z0-9]{10}(?:\/ref=[^/]*)?$/i],
+]);
+
 export function getSite(): string {
-  if ( typeof( window ) === 'undefined' ) {
-    return 'www.azadexample.com';
+  return 'www.amazon.com';
+}
+
+export function amazonRequestUrl(value: string, requestType?: string): string {
+  const url = new URL(value, AMAZON_ORIGIN);
+  if (url.origin !== AMAZON_ORIGIN || url.username || url.password) {
+    throw new Error('Only Amazon US URLs are supported');
   }
-
-  const href = window.location.href;
-  const regex = new RegExp('https:\\/\\/(www\\.amazon\\.[^\\/]+)');
-  const executed = regex.exec(href);
-
-  if (!executed || executed.length < 1) {
-    console.error('didn\'t get a match for site from: ' + href);
-    return 'www.azadexample.com';
+  if (requestType && !REQUEST_PATHS.get(requestType)?.test(url.pathname)) {
+    throw new Error('Unsupported Amazon request path');
   }
+  url.hash = '';
+  return url.href;
+}
 
-  const stem = executed[1];
-  return stem;
+export function isOrderPage(value: string | undefined): boolean {
+  if (!value) {
+    return false;
+  }
+  try {
+    const { pathname } = new URL(amazonRequestUrl(value));
+    return pathname === '/your-orders/orders' ||
+      pathname.startsWith('/your-orders/orders/');
+  } catch {
+    return false;
+  }
 }
 
 function notEmpty<TValue>(value: TValue | null | undefined): value is TValue {

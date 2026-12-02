@@ -3,13 +3,8 @@
 import { ScrapeSnapshot } from './scrape';
 
 type ControlPortMessagePeriods = {
-    action: string;
+    action: 'periods' | 'export_unavailable';
     periods: number[];
-}
-
-type ControlPortMessageAuth = {
-    action: string;
-    authorisation_status: boolean;
 }
 
 type ControlPortMessageScrapeState = {
@@ -24,8 +19,9 @@ type ControlPortMessageScrapeRefused = {
 }
 
 export type ControlPortMessage =
+    | { action: 'statistics_update'; statistics: Record<string, number> }
     | ControlPortMessagePeriods
-    | ControlPortMessageAuth
+
     | ControlPortMessageScrapeState
     | ControlPortMessageScrapeRefused;
 

@@ -1,97 +1,49 @@
 /* Copyright(c) 2017-2020 Philip Mulcahy. */
-/* jshint strict: true, esversion: 6 */
-/* jslint node:true */
-
-'use strict';
 
 import * as save_file from './save_file';
 import * as util from './util';
 
-function string_or_null(s: string | null | undefined) {
-  if (s) {
-    return s;
+const DECIMAL = /^-?\d+(?:\.\d+)?$/;
+const CURRENCY = new RegExp(`^${util.currencyRegex().source} *`);
+const FORMULA_PREFIX = /^[\s\p{Cc}\p{Cf}]*[=+@\-＝＋＠－]|^[\t\r\n]/u;
+
+function quoteCell(value: string): string {
+  return /[",\r\n]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value;
+}
+
+export function make_csv_string(
+  table: HTMLTableElement,
+  includeTotals: boolean,
+): string {
+  const totals: number[] = [];
+  const rows = Array.from(table.rows).filter(row => row.parentElement !== table.tFoot);
+  const lines = rows.map(row => Array.from(row.cells, (cell, index) => {
+    let value = cell.textContent ?? '';
+    if (cell.classList.contains('azad_numeric_yes')) {
+      value = value.replace(CURRENCY, '').trim();
+      if (DECIMAL.test(value) && Number.isFinite(Number(value))) {
+        totals[index] = (totals[index] ?? 0) + Number(value);
+        return quoteCell(value);
+      }
+    }
+    return quoteCell(FORMULA_PREFIX.test(value) ? "'" + value : value);
+  }).join(','));
+
+  if (includeTotals && rows.length > 1) {
+    lines.push(Array.from(rows[0].cells, (_, index) => {
+      if (index === 0) {
+        return 'Totals';
+      }
+      const total = totals[index];
+      return Number.isFinite(total) ? total.toFixed(2) : '';
+    }).join(','));
   }
-  return '';
+  return '\ufeff' + lines.join('\r\n');
 }
 
 export async function download(
   table: HTMLTableElement,
-  sums_for_spreadsheet: boolean
+  includeTotals: boolean,
 ): Promise<void> {
-  const csv_string = make_csv_string(table, sums_for_spreadsheet);
-  await save_file.save(csv_string, 'amazon_order_history.csv');
-}
-
-function make_csv_string(
-  table: HTMLTableElement,
-  sums_for_spreadsheet: boolean
-): string {
-  function tableToArrayOfArrays(table: HTMLTableElement): string[][] {
-    const rows: HTMLTableRowElement[] = Array.prototype.slice.call(table.rows);
-    const result: string[][] = [];
-    for (let i = 0; i < rows.length + (sums_for_spreadsheet ? -1 : 0); ++i) {
-      const cells = rows[i].cells;
-      const cell_array: string[] = [];
-      for (let j = 0; j < cells.length; ++j) {
-        let x:
-          | HTMLTableDataCellElement
-          | HTMLTableHeaderCellElement
-          | undefined
-          | null
-          | string = cells[j];
-        if (x?.getAttribute('class')?.search('azad_numeric_no') == -1) {
-          x = x?.textContent?.replace(
-            new RegExp(`^${util.currencyRegex().source} *`), ''
-          );
-        } else {
-          x = x.textContent;
-        }
-        cell_array.push(string_or_null(x));
-      }
-      result.push(cell_array);
-    }
-    if (sums_for_spreadsheet) {
-      // replace last row for use in a spreadsheet
-      const cells = rows[2].cells;
-      const cell_array: string[] = [];
-      let x: string = '';
-      let y = true;
-      for (let j = 0; j < cells.length; ++j) {
-        if (cells[j]?.getAttribute('class')?.search('azad_numeric_no') == -1) {
-          x = '=SUBTOTAL(109,{COL}2:{COL}{LAST})';
-        } else {
-          if (y) {
-            x = '=SUBTOTAL(103, {COL}2:{COL}{LAST}) & " items"';
-            y = false;
-          } else {
-            x = '';
-          }
-        }
-        x = x
-          .replace('{COL}', String.fromCharCode('A'.charCodeAt(0) + j))
-          .replace('{COL}', String.fromCharCode('A'.charCodeAt(0) + j))
-          .replace('{LAST}', (rows.length - 1).toString());
-        cell_array.push(x);
-      }
-      result.push(cell_array);
-    }
-    return result;
-  }
-  function processRow(row: string[]): string {
-    const processCell = function (cell: string): string {
-      if (!cell) {
-        return '';
-      }
-      let processed = cell.replace(/"/g, '""');
-      if (processed.search(/("|,|\n)/g) >= 0) {
-        processed = '"' + processed + '"';
-      }
-      return processed;
-    };
-    return row.map(processCell).join(',');
-  }
-  const cell_strings: string[][] = tableToArrayOfArrays(table);
-  const row_strings = cell_strings.map(processRow);
-  const csv_string = '\ufeff' + row_strings.join('\n');
-  return csv_string;
+  await save_file.save(make_csv_string(table, includeTotals), 'amazon_order_history.csv');
 }

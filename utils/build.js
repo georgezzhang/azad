@@ -1,13 +1,18 @@
 /* Copyright(c) 2025 Philip Mulcahy. */
 
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const webpack = require("webpack");
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const config = require("../webpack.config");
+const webpack = require('webpack');
+const config = require('../webpack.config');
 
-delete config.chromeExtensionBoilerplate;
-
-webpack(
-    config,
-    function (err) { if (err) throw err; }
+webpack(process.argv.includes('--tests') ? config.tests : config.chrome,
+  (error, stats) => {
+    if (error) {
+      console.error(error);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(stats.toString({ modules: false }));
+    if (stats.hasErrors()) {
+      process.exitCode = 1;
+    }
+  }
 );

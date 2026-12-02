@@ -92,53 +92,6 @@ export async function get_shipments(
   return shipments;
 }
 
-function id_from_tracking_page(evt: req.AzadResponseEvent): string {
-  const html_text = evt.target.responseText;
-  const doc = util.parseStringToDOM(html_text);
-  const body = doc.body;
-  const xpath = "//div[contains(@class, 'pt-delivery-card-trackingId')]";
-
-  const id: string|null = extraction.getField2(
-    [xpath],
-    body,
-    '',
-    'id_from_tracking_page'
-  );
-
-  return id;
-}
-
-async function get_tracking_id(
-  amazon_tracking_url: string,
-  scheduler: request_scheduler.IRequestScheduler,
-): Promise<string> {
-  try {
-    const decorated_id = await req.makeAsyncStaticRequest(
-      amazon_tracking_url,
-      'get_tracking_id',
-      id_from_tracking_page,
-      scheduler,
-      '9999',
-      false,  // nocache=false: cached response is acceptable
-      'get_tracking_id',
-    );
-    const stripped_id = decorated_id.replace(/^.*: /, '');
-    return stripped_id;
-  } catch (ex) {
-    console.warn(
-      'while trying to get tracking_id from', amazon_tracking_url, 'we got',
-      ex
-    );
-    return '';
-  }
-}
-
-function extract_shipment_id(tracking_link: string): string {
-  // https://www.amazon.co.uk/progress-tracker/package/ref=ppx_od_dt_b_track_package?_encoding=UTF8&itemId=lkpgkspopoluuo&orderId=202-1416149-4038736&packageIndex=0&shipmentId=DT7cMbTTr&vt=ORDER_DETAILS
-  return tracking_link.replace(/.*shipmentId=/, '')
-                      .replace(/&.*/, '');
-}
-
 function enthusiastically_strip(e: Node): string {
   return util.defaulted(e.textContent, '').replace(/\s\s+/g, ' ').trim();
 }
@@ -199,10 +152,8 @@ async function shipment_from_elem(
   site: string,
 ): Promise<IShipment> {
   const tracking_link: string = get_tracking_link(shipment_elem, site);
-  const tracking_id: string = await get_tracking_id(tracking_link, scheduler);
-  const shipment_id = tracking_id != '' ?
-                      extract_shipment_id(tracking_link) :
-                      '';
+  const tracking_id = '';
+  const shipment_id = '';
   const refund: string = get_refund(shipment_elem);
 
   return {

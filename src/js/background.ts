@@ -2,50 +2,14 @@
 
 'use strict';
 
+import { isOrderPage } from './url';
 import * as cachestuff from './cachestuff';
-import * as crypto from './crypto';
-import * as extpay from './extpay_client';
 import * as msg from './message_types';
-import * as remoteLog from './remote_log';
 import { ClearedScrapeResult, ScrapeManager, ScrapeSnapshot } from './scrape';
-import * as settings from './settings';
-import * as tabPorts from './tab_ports';
-import { v4 as uuidv4 } from 'uuid';
-
-export interface FetchUrlMessage {
-  action: 'fetch_url';
-  guid: string;
-  url?: string;
-  purpose?: string;
-}
-
-export interface GetIframeTaskInstructionsMessage {
-  action: 'get_iframe_task_instructions';
-  guid: string;
-}
-
-export interface RemoteLogMessage {
-  action: 'remote_log_with_user_id';
-  log_msg: Record<string, string>;
-}
-
-export interface RelayToParentMessage {
-  action: 'relay_to_parent';
-  msg: BackgroundMessage;
-}
-
-export interface CheckFeatureAuthorizedMessage {
-  action: 'check_feature_authorized';
-  feature_id: string;
-}
 
 export interface ScrapeMessage {
-  action: 'scrape_years' | 'scrape_range' | 'scrape_transactions';
+  action: 'scrape_years' | 'scrape_range';
   table_type?: string;
-  client?: string;
-  guid?: string;
-  url?: string;
-  purpose?: string;
   years?: number[];
   start_date?: string;
   end_date?: string;
@@ -59,68 +23,16 @@ export interface ScrapeCompleteMessage {
 
 export interface StatisticsUpdateMessage {
   action: 'statistics_update';
-  periods: number[];
-  [key: string]: unknown;
+  statistics: Record<string, number>;
 }
 
-export interface FallbackPayloadMessage {
-  action:
-    | 'start_iframe_worker'
-    | 'remove_iframe_worker'
-    | 'keepalive'
-    | 'transactions'
-    | 'show_payment_ui'
-    | 'show_extpay_login_ui'
-    | 'show_extpay_console'
-    | 'clear_cache'
-    | 'force_logout'
-    | 'abort'
-    | 'dump_order_detail';
-  [key: string]: unknown;
-}
-
-export type BackgroundMessage =
-  | FetchUrlMessage
-  | GetIframeTaskInstructionsMessage
-  | RemoteLogMessage
-  | RelayToParentMessage
-  | CheckFeatureAuthorizedMessage
-  | ScrapeMessage
-  | ScrapeCompleteMessage
-  | StatisticsUpdateMessage
-  | FallbackPayloadMessage;
-
-type IframeTaskMessage = FetchUrlMessage | ScrapeMessage;
+type BackgroundMessage = ScrapeMessage | ScrapeCompleteMessage |
+  StatisticsUpdateMessage | { action: 'periods'; periods: number[] } | { action: 'abort' | 'clear_cache' | 'keepalive' | 'get_periods' };
 
 const content_ports: Record<string, chrome.runtime.Port> = {};
 let control_port: msg.ControlPort | null = null;
 
-class IframeWorkerTaskMap {
-  _map: Map<string, IframeTaskMessage>;
-
-  constructor() {
-    this._map = new Map<string, IframeTaskMessage>();
-  }
-
-  has(guid: string): boolean {
-    return this._map.has(guid);
-  }
-
-  get(guid: string): IframeTaskMessage | undefined {
-    return this._map.get(guid);
-  }
-
-  set(guid: string, instructions: IframeTaskMessage) {
-    this._map.set(guid, instructions);
-  }
-
-  keys(): string[] {
-    return [...this._map.keys()];
-  }
-}
-
-const iframeWorkerTaskSpecs = new IframeWorkerTaskMap();
-const scrapes = new ScrapeManager(uuidv4);
+const scrapes = new ScrapeManager(() => crypto.randomUUID());
 const SCRAPE_WATCHDOG_INTERVAL_MS = 10_000;
 let scrapeWatchdogTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -135,12 +47,6 @@ function handleExpiredScrape(expired: ClearedScrapeResult): void {
   console.warn(
     `scrape ${expired.snapshot.id} (${expired.snapshot.label}) timed out waiting for progress`
   );
-  for (const guid of expired.iframeGuids) {
-    broadcastToRootContentPages({
-      action: 'remove_iframe_worker',
-      guid,
-    });
-  }
   publishScrapeState(expired.snapshot, expired.ownerPortKey);
 }
 
@@ -245,11 +151,6 @@ async function getBestContentPortWithKey(): Promise<{
     }
   }
 
-  const fallbackKey = keys.at(0);
-  if (fallbackKey) {
-    return { key: fallbackKey, port: content_ports[fallbackKey] };
-  }
-
   return null;
 }
 
@@ -268,81 +169,12 @@ function broadcastToRootContentPages(msg: BackgroundMessage): void {
   }
 }
 
-export async function sendToOneContentPage(msg: BackgroundMessage) {
-  const target = await getBestContentPortWithKey();
-
-  if (target) {
-    try {
-      console.log(`AZAD_DIAGNOSTICS: sendToOneContentPage sending to target port`);
-      target.port.postMessage(msg);
-    } catch (ex) {
-      console.warn(
-        'sendToOneContentPage caught', ex, 'when trying to post msg');
-    }
-  } else {
-    console.warn(`AZAD_DIAGNOSTICS: sendToOneContentPage failed! no appropriate content page message port found. Current content_ports keys: ${Object.keys(content_ports).join(', ')}`);
-  }
-}
-
-function sendToContentPageInSameTab(
-  sender: chrome.runtime.MessageSender | undefined,
-  msg: BackgroundMessage,
-): void {
-  const target = tabPorts.rootPortsInTab(content_ports, sender?.tab?.id)[0];
-
-  if (!target) {
-    console.warn(
-      'sendToContentPageInSameTab: no content page in tab',
-      sender?.tab?.id, '- falling back to active tab'
-    );
-    void sendToOneContentPage(msg);
-    return;
-  }
-
-  try {
-    target.postMessage(msg);
-  } catch (ex) {
-    console.warn('sendToContentPageInSameTab caught', ex);
-  }
-}
-
-async function relayToParentOfIframe(
-  sender: chrome.runtime.MessageSender,
-  msg: RelayToParentMessage,
-) {
-  const target = tabPorts.rootPortsInTab(content_ports, sender?.tab?.id)[0] ?? null;
-  if (target) {
-    const nestedMsg = msg.msg;
-    console.log('relaying msg to parent', nestedMsg.action, nestedMsg);
-    target.postMessage(nestedMsg);
-  } else {
-    console.warn('relayToParentOfIframe: no parent port found.');
-  }
-}
-
-function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.runtime.Port) {
+function handleMessageFromContentScript(msg: BackgroundMessage) {
   try {
     console.log('handleMessageFromContentScript handling', msg.action);
     switch (msg.action) {
-      case 'fetch_url':
-        {
-          console.log('initiating fetch_url using iframe', msg);
-
-          iframeWorkerTaskSpecs.set(
-            msg.guid,
-            msg,
-          );
-          scrapes.active()?.addIframeGuid(msg.guid);
-
-          const purpose = msg.purpose ?? 'fetch url';
-
-          sendToContentPageInSameTab(port.sender, {
-            action: 'start_iframe_worker',
-            guid: msg.guid,
-            url: msg.url,
-            purpose,
-          });
-        }
+      case 'periods':
+        postControlMessage(msg);
         break;
       case 'statistics_update':
         if (control_port) {
@@ -359,18 +191,6 @@ function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.run
           const active = scrapes.active();
           const statsMap = msg.statistics as Record<string, number> | undefined;
           if (active && statsMap) {
-            if (active.kind === 'transactions' && msg.purpose === 'transactions') {
-              const pages = statsMap.PAGE_COUNT ?? 0;
-              const found = statsMap.COMPLETED_COUNT ?? 0;
-              if (
-                active.updateProgress({
-                  phase: `scraping transactions (page ${pages}, ${found} found)`,
-                  completed: found,
-                })
-              ) {
-                publishScrapeState(active.snapshot());
-              }
-            } else if (active.kind === 'orders' && msg.purpose !== 'transactions') {
               const completed =
                 (statsMap.COMPLETED_COUNT ?? 0) + (statsMap.CACHE_HIT_COUNT ?? 0);
               const total =
@@ -387,21 +207,6 @@ function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.run
               ) {
                 publishScrapeState(active.snapshot());
               }
-            }
-          }
-        }
-
-        break;
-      case 'get_iframe_task_instructions':
-        {
-          if (!iframeWorkerTaskSpecs.has(msg.guid)) {
-            console.error('I have no instruction for guid:', msg.guid);
-            break;
-          }
-
-          const instructions = iframeWorkerTaskSpecs.get(msg.guid);
-          if (instructions) {
-            port.postMessage(instructions);
           }
         }
 
@@ -422,47 +227,6 @@ function handleMessageFromContentScript(msg: BackgroundMessage, port: chrome.run
           }
         }
         break;
-      case 'transactions':
-        console.log('forwarding transactions');
-        {
-          const active = scrapes.active();
-          const ownerPortKey = active?.portKey();
-          const ownerPort = ownerPortKey ? content_ports[ownerPortKey] : null;
-          if (ownerPort) {
-            try {
-              ownerPort.postMessage(msg);
-            } catch (ex) {
-              console.warn('failed to post transactions to owning port', ex);
-              sendToContentPageInSameTab(port.sender, msg);
-            }
-          } else {
-            sendToContentPageInSameTab(port.sender, msg);
-          }
-        }
-        break;
-      case 'relay_to_parent':
-        if (
-          msg.msg.action === 'remove_iframe_worker' &&
-          typeof msg.msg.guid === 'string'
-        ) {
-          scrapes.active()?.removeIframeGuid(msg.msg.guid);
-        }
-        if (port.sender) {
-          relayToParentOfIframe(port.sender, msg);
-        }
-
-        break;
-      case 'remote_log_with_user_id':
-        (
-          async () => {
-            const userId = await extpay.getLoginId();
-            const encryptedUserId = crypto.encrypt(userId);
-            const logMsg = msg.log_msg;
-            logMsg.userid = encryptedUserId;
-            await remoteLog.log(logMsg);
-          }
-        )();
-        break;
       default:
         console.debug('unknown action: ' + (msg as BackgroundMessage).action);
         break;
@@ -481,17 +245,19 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
       case 'scrape_range':
         {
           const table_type = msg.table_type || 'orders';
-          const isTransactions = table_type == 'transactions';
-          const guid = isTransactions ? uuidv4() : undefined;
+          if (table_type !== 'orders' && table_type !== 'items') {
+            postControlMessage({ action: 'export_unavailable', periods: [] });
+            break;
+          }
           const label = describeScrape(msg);
           const started = scrapes.tryStart(
             label,
-            isTransactions ? 'transactions' : 'orders',
-            guid,
+            'orders',
+            undefined,
             table_type,
           );
 
-          if (!started.ok) {
+          if (started.ok === false) {
             console.warn(
               `Refusing scrape (${label}): scrape ${started.active.id} (${started.active.label}) is already running`
             );
@@ -536,34 +302,8 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
           publishScrapeState(scrape.snapshot(), target.key);
 
           try {
-            if (isTransactions && guid) {
-              const purpose = 'scrape transactions';
-
-              const updatedMsg: ScrapeMessage = {
-                ...msg,
-                action: 'scrape_transactions',
-                client: 'Azad UI',
-                guid: guid,
-                scrape_id: scrapeId,
-              };
-
-              const url = '/cpe/yourpayments/transactions';
-
-              iframeWorkerTaskSpecs.set(guid, updatedMsg);
-
-              target.port.postMessage(
-                {action: 'start_iframe_worker', url, guid, purpose}
-              );
-              scrape.markRunning('scraping transactions');
-            } else {
-              const taggedMsg: ScrapeMessage = {
-                ...msg,
-                scrape_id: scrapeId,
-              };
-              console.debug('forwarding:', taggedMsg);
-              target.port.postMessage(taggedMsg);
-              scrape.markRunning(`fetching ${scrape.tableType}`);
-            }
+            target.port.postMessage({ ...msg, scrape_id: scrapeId });
+            scrape.markRunning(`fetching ${scrape.tableType}`);
             publishScrapeState(scrape.snapshot(), target.key);
           } catch (ex) {
             console.warn(
@@ -578,26 +318,16 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
         }
 
         break;
-      case 'check_feature_authorized':
-        handleAuthorisationRequest(msg, control_port);
+      case 'get_periods': {
+        const target = await getBestContentPortWithKey();
+        if (target) {
+          target.port.postMessage({ action: 'get_periods' });
+        } else {
+          postControlMessage({ action: 'periods', periods: [] });
+        }
         break;
-      case 'show_payment_ui':
-        console.log('got show_payment_ui request');
-        extpay.display_payment_ui();
-        break;
-      case 'show_extpay_login_ui':
-        console.log('got show_extpay_login_ui request');
-        extpay.display_login_page();
-        break;
-      case 'show_extpay_console':
-        console.log('got show_extpay_console request');
-        extpay.display_console();
-        break;
+      }
       case 'clear_cache':
-        void cachestuff.clearAllCachesInBackground();
-        broadcastToRootContentPages(msg);
-        break;
-      case 'force_logout':
         broadcastToRootContentPages(msg);
         break;
       case 'abort':
@@ -609,12 +339,6 @@ async function handleMessageFromControl(msg: BackgroundMessage) {
             aborted ? `(was ${aborted.snapshot.id}: ${aborted.snapshot.label})` : '(was idle)'
           );
           broadcastToRootContentPages(msg);
-          for (const guid of aborted?.iframeGuids ?? []) {
-            broadcastToRootContentPages({
-              action: 'remove_iframe_worker',
-              guid,
-            });
-          }
           if (aborted) {
             publishScrapeState(aborted.snapshot, aborted.ownerPortKey);
           }
@@ -637,15 +361,17 @@ function registerConnectionListener() {
     function getContentPortKey(port: chrome.runtime.Port): string {
       const name = port?.name;
       const tabId = port?.sender?.tab?.id?.toString() ?? '?';
-      const url = port?.sender?.url ?? '?';
-      const key = `${name}#${tabId}#${url}`;
+      const key = `${name}#${tabId}`;
       return key;
     }
 
     switch (portNamePrefix) {
       case 'azad_inject':
-      case 'azad_iframe_worker':
         {
+          if (port.sender?.frameId !== 0 || !isOrderPage(port.sender.url)) {
+            port.disconnect();
+            return;
+          }
           const portKey = getContentPortKey(port);
           console.log('adding content port', portKey);
           content_ports[portKey] = port;
@@ -668,12 +394,16 @@ function registerConnectionListener() {
           });
 
           port.onMessage.addListener((msg) => {
-            handleMessageFromContentScript(msg as BackgroundMessage, port);
+            handleMessageFromContentScript(msg as BackgroundMessage);
           });
         }
 
         break;
       case 'azad_control':
+        if (port.sender?.url !== chrome.runtime.getURL('popup.html')) {
+          port.disconnect();
+          return;
+        }
         control_port = port;
 
         port.onDisconnect.addListener(() => {
@@ -699,107 +429,9 @@ function registerConnectionListener() {
         break;
 
       default:
-        console.warn('unknown port name: ' + port.name);
+        port.disconnect();
     }
   });
-}
-
-function registerRightClickActions() {
-  try {
-    chrome.contextMenus.create({
-      id: 'save_order_debug_info',
-      title: 'save order debug info',
-      contexts: ['link'],
-    });
-  } catch (ex) {
-    // Catch but otherwise do nothing other than log, because if the menu item
-    // has already been registered, we still want the rest of this function
-    // to run.
-    console.log(ex);
-  }
-
-  chrome.contextMenus.onClicked.addListener((info) => {
-    console.log('context menu item: ' + info.menuItemId + ' clicked;');
-
-    if (info.menuItemId == 'save_order_debug_info') {
-      for (const paramName of ['orderID', 'search']) {
-        const regex = new RegExp(`^.*${paramName}=([0-9A-Z-]*)(?:&.*)?$`);
-        const match = info?.linkUrl?.match(regex);
-
-        if (match) {
-          const order_id = match[1];
-
-          console.log(`requesting dump_order_detail for  ${order_id}`);
-
-          broadcastToRootContentPages({
-            action: 'dump_order_detail',
-            order_id: order_id,
-          });
-
-          return;
-        }
-      }
-
-      console.warn(
-        `failed to find an order id in ${info?.linkUrl}, ` +
-        'so cannot dump order detail');
-    }
-  });
-}
-
-function registerMessageListener() {
-  chrome.runtime.onMessage.addListener((request, sender) => {
-    console.log(
-      sender.tab
-        ? 'from a content script:' + sender.tab.url
-        : 'from the extension'
-    );
-    switch (request.action) {
-      case 'remove_cookie':
-        chrome.cookies.remove(
-          {
-            url: request.cookie_url,
-            name: request.cookie_name,
-          },
-          () => console.log(
-            'removed cookie ' + request.cookie_url + ' ' + request.cookie_name
-          )
-        );
-        break;
-      case 'open_tab':
-        console.log('opening: ' + request.url);
-        chrome.tabs.create({ url: request.url });
-        break;
-      default:
-        console.debug('ignoring action: ' + request.action);
-    }
-  });
-}
-
-async function handleAuthorisationRequest(
-  msg: CheckFeatureAuthorizedMessage,
-  control_port: msg.ControlPort | null
-): Promise<void> {
-  const ext_pay_authorised = await extpay.check_authorised();
-
-  const authorised = msg.feature_id == 'premium_preview' ?
-    ext_pay_authorised :
-    false;
-
-  settings.storeBoolean('preview_features_enabled', authorised);
-
-  try {
-    control_port?.postMessage({
-      action: 'authorisation_status',
-      authorisation_status: authorised,
-    });
-  } catch(ex) {
-    const e = ex!.toString();
-
-    if (!(e as string).includes('disconnected')) {
-      throw ex;
-    }
-  }
 }
 
 function registerVersionUpdateListener() {
@@ -810,12 +442,12 @@ function registerVersionUpdateListener() {
         ' conflict with the new version.'
     );
 
-    void cachestuff.clearAllCachesInBackground();
+    void Promise.all([
+      cachestuff.clearAllCachesInBackground(),
+      chrome.storage.local.remove('Azad_StrategyStats_global'),
+    ]);
   });
 }
 
-cachestuff.registerCacheListenerInBackgroundPage();
 registerVersionUpdateListener();
 registerConnectionListener();
-registerRightClickActions();
-registerMessageListener();

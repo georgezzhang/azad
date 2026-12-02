@@ -1,10 +1,8 @@
 /* Copyright(c) 2023 Philip Mulcahy. */
 
 import * as base from './request_base';
-import * as iframeWorker from './iframe-worker';
 import * as request_scheduler from './request_scheduler';
 import * as stats from './statistics';
-import * as signin from './signin';
 import * as urls from './url';
 
 'use strict';
@@ -23,105 +21,44 @@ export interface CachePolicy<T> {
   shouldCache?: (value: T) => boolean;
 }
 
-function makeXHRTask(
+function makeFetchTask(
   url: string,
+  requestType: string,
   scheduler: request_scheduler.IRequestScheduler,
 ): IFetcher {
   return {
-    execute: () => {
-      const eventPromise = new Promise<AzadResponseEvent>( (resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        console.log('opening xhr on ' + url);
-        xhr.open('GET', url, true);
+    async execute() {
+      if (!scheduler.isLive()) {
+        throw 'Scheduler stopped';
+      }
 
-        xhr.onerror = (): void => {
-          if (!signin.checkTooManyRedirects(url, xhr) ) {
-            console.log('Unknown error fetching ', url);
-          }
-
-          const msg = 'got error from XMLHttpRequest';
-          reject(msg);
-        };
-
-        xhr.onload = (): void => {
-          console.debug('got response for', url);
-
-          if (!scheduler.isLive()) {
-            reject('scheduler no longer live');
-            return;
-          }
-
-          try {
-            if (
-              xhr.responseURL.includes('/signin?') || xhr.status == 404
-            ) {
-              const msg = `Got sign-in redirect or 404: ${url} ${xhr.status}`;
-              console.warn(msg);
-
-              if (!scheduler.get_signin_warned()) {
-                signin.alertPartiallyLoggedOutAndOpenLoginTab(url);
-                scheduler.set_signin_warned();
-              }
-
-              reject(msg);
-              return;
-            } else if ( xhr.status != 200 ) {
-              const msg = 'Got HTTP' + xhr.status + ' fetching ' + url;
-              console.warn(msg);
-              reject(msg);
-              return;
-            } else {
-              const msg = 'Finished ' + url;
-              console.debug(msg);
-              resolve({
-                target: {
-                  responseText: xhr.responseText,
-                  responseURL: xhr.responseURL,
-                }
-              });
-              return;
-            }
-          } catch (ex) {
-            const msg = 'req handling caught unexpected: ' + ex;
-            console.error(msg);
-            reject(msg);
-            return;
-          }
-          reject('I don\'t know how I got here, but I shouldn\'t have');
-        };
-
-        xhr.timeout = 20000;  // 20 seconds
-
-        xhr.ontimeout = (): void => {
-          if (scheduler.isLive()) {
-            const msg = 'Timed out while fetching: ' + url;
-            console.warn(msg);
-            reject(msg);
-          }
-        };
-
-        xhr.send();
+      const response = await fetch(urls.amazonRequestUrl(url, requestType), {
+        mode: 'same-origin',
+        credentials: 'same-origin',
+        redirect: 'manual',
+        cache: 'no-store',
+        referrerPolicy: 'no-referrer',
+        signal: AbortSignal.timeout(20_000),
+      }).catch(error => {
+        if (error instanceof DOMException && error.name === 'TimeoutError') {
+          throw 'Timed out fetching Amazon page';
+        }
+        throw 'Could not fetch Amazon page';
       });
 
-      return eventPromise;
-    },
-  };
-}
-
-function makeDynamicFetchTask(
-  url: string,
-  readyXPath: string,
-  purpose: string,
-): IFetcher {
-  return {
-    execute: async function(): Promise<AzadResponseEvent>{
-      const response = await iframeWorker.fetchURL(url, readyXPath, purpose);
+      if (response.type === 'opaqueredirect' ||
+          (response.status >= 300 && response.status < 400)) {
+        throw 'Amazon redirected the request. Check your session on Your Orders.';
+      }
+      if (!response.ok || !scheduler.isLive()) {
+        throw 'Amazon request failed or export was stopped';
+      }
 
       return {
         target: {
-          responseText: response.html,
-          responseURL: url,
-        }
+          responseText: await response.text(),
+          responseURL: response.url,
+        },
       };
     },
   };
@@ -488,7 +425,7 @@ export async function makeAsyncStaticRequest<T>(
   debug_context: string,
   cache_policy: CachePolicy<T> = {},
 ): Promise<T> {
-  const fetcher = makeXHRTask(url, scheduler);
+  const fetcher = makeFetchTask(url, request_type, scheduler);
 
   return makeAsyncRequest(
     url,
@@ -501,39 +438,4 @@ export async function makeAsyncStaticRequest<T>(
     debug_context,
     cache_policy,
   );
-}
-
-export async function makeAsyncDynamicRequest<T>(
-  url: string,
-  request_type: string,
-  event_converter: EventConverter<T>,
-  readyXPath: string,
-  scheduler: request_scheduler.IRequestScheduler,
-  priority: string,
-  nocache: boolean,
-  debug_context: string,
-  cache_policy: CachePolicy<T> = {},
-): Promise<T> {
-  console.log(`makeAsyncDynamicRequest(${url}, ${request_type}, ...) starting`);
-  const fetcher = makeDynamicFetchTask(url, readyXPath, debug_context);
-
-  try {
-    const result = await makeAsyncRequest(
-      url,
-      request_type,
-      fetcher,
-      event_converter,
-      scheduler,
-      priority,
-      nocache,
-      debug_context,
-      cache_policy,
-    );
-
-    console.log(`makeAsyncDynamicRequest(${url}, ${request_type}, ...) complete`);
-    return result;
-  } catch(ex) {
-    console.warn(`makeAsyncDynamicRequest(${url}, ${request_type}, ...) failed: ${ex}`);
-    throw ex;
-  }
 }

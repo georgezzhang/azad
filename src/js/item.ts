@@ -449,9 +449,9 @@ function strategy5(
   const lines = itemCells[0].innerHTML.split('<br>').map(
     html => {
       html = html.trim();
-      const e = order_elem.ownerDocument.createElement('div') as HTMLElement;
-      e.innerHTML = html;
-      return e.textContent;
+      const template = order_elem.ownerDocument.createElement('template');
+      template.innerHTML = html;
+      return template.content.textContent;
     }
   );
 
